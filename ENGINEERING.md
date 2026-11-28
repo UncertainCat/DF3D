@@ -290,8 +290,8 @@ acceptance drivers (`construction_acceptance.ps1`, `work_orders_acceptance.ps1`,
 `areas_acceptance.ps1`, `designation_acceptance.ps1`, `work_details_acceptance.ps1`) take a
 mandatory new `-SaveId` copy of the reference save, never save, and verify the source manifest.
 `live_smoke.ps1` and `capture_fixture.ps1` boot DF on a hidden desktop, exercise or record the
-bridge stream and stop DF without saving. Native oracle scripts (`tools/smoke/*-native.lua`) run
-inside these protected lanes; never point a lane at a user's attached game.
+bridge stream and stop DF without saving. Native oracle scripts run only inside these protected
+lanes; never point a lane at a user's attached game.
 
 `Restart-Df3dFortress` reloads the owned fortress inside a lane, keeping the mutex and staging.
 `-Route restart` (default) stops and relaunches the owned process; `-Route inprocess` submits one
@@ -309,25 +309,28 @@ yielding between them lets native polling clear the injected mouse state.
 ### Native oracle lanes
 
 Native comparisons for the management screens run inside the protected lanes, on an owned,
-paused, never-saved clone. Two launchers cover most of them:
+paused, never-saved clone:
 
-- `tools/smoke/stockpile_storage_native.ps1` drives the native oracle scripts
-  (`tools/smoke/*-native.lua`). Its switches (see its `param` block) and `DF3D_<SCREEN>_NATIVE=1`
-  environment flags select the screen. `DF3D_<SCREEN>_WIRE=1` adds the typed bridge, model and
-  Godot client against the same native state, `_RENDER=1` makes that client graphical, and
-  `_SCENE=1` or `_MAIN=1` drives the real main scene. Run it with Windows PowerShell 5.
 - `tools/smoke/areas_acceptance.ps1 -SaveId <new df3d-areas- name>` plus one scope switch runs
   the Zones, Stockpiles, Locations, farm and item workflows. Focused scopes cannot be combined
   with each other; the script rejects invalid combinations.
+- `tools/smoke/stockpile_layout_native.ps1` and `tools/smoke/stockpile_search_native.ps1` capture
+  the native stockpile settings layout and search references. Run them with Windows PowerShell 5.
 
-The exact flag set for each accepted lane is in the `reason` field of its entry in
+The launcher and arguments for each manual live test are in the `reason` field of its entry in
 `tools/qa/checks.json`. Mutation variants must run with other effect flags off.
 
-`bridge/plugin/df3d.cpp` registers `df3d` console subcommands (`*-read`, `*-probe`) that give
-diagnostic access to the owned native providers. Run them only through the lane's `Invoke-Dfhack`
-helpers on a loaded, paused fortress with no save in progress. Some probes (the `trade-*-probe`
-family, `room-create`, `location-*-set`, `farm-item-edit`) perform real game effects, so the lane
-must close without saving. Revisions are passed as exact decimal strings taken from the matching
+The repository has no general native probe runner. A fixture whose `provenance_note` names the
+removed probe lane cannot be recaptured with the current tree; recapturing it needs a new
+protected lane.
+
+`bridge/plugin/df3d.cpp` registers `df3d` console subcommands that give diagnostic access to the
+owned native providers; `df3d` help lists most of them. The set is limited to the subcommands
+that a smoke lane or the diagnostics below use, plus the location, paint and room diagnostics.
+Run them only through the lane's `Invoke-Dfhack` helpers on a loaded, paused fortress with no
+save in progress. Some (`room-create`, `location-staff-set`, `location-access-set`,
+`farm-item-edit`, `farm-crop-set`, `farm-fertilize`) perform real game effects, so the lane must
+close without saving. Revisions are passed as exact decimal strings taken from the matching
 read; do not round them through JSON or Lua numbers. Inspect an Unknown outcome, never replay it.
 
 #### Construction diagnostics (DFHack console)
@@ -626,6 +629,53 @@ Profiling (all opt-in; raw output stays out of normal runs):
   0..15), or -1 for unsupported input.
 - `df3d bed-choices-read <item-id> <descriptor-color-count>`: native bed sheet, pillow and zero-based
   descriptor color (-1 when no colors exist), computed with independently owned generator state.
+
+### Management transport
+
+Management requests and replies travel through shared memory. The bridge owns one request queue
+for all clients and one mailbox per client. `schema/cpp/client_mailbox.h` and
+`worldmodel/src/management_client.cpp` hold the contract, and
+`presentations/godot/project/scripts/semantic_action_service.gd` is the viewer's single owner of
+the channel.
+
+- Batched reads. At one safe point the bridge serves up to 16 queued requests within a soft 8 ms
+  allowance that is checked between requests. A batch continues only after a request that
+  finished at once without changing DF. A mutation, a request left pending, a spent builder step
+  budget or a parked request ends it, so a later request observes the game after DF has run a
+  frame.
+- Ordered reply queue. Each management mailbox has a reply queue sixteen snapshot capacities
+  long. Terminal results and reply pages reach the client only through it, in completion order.
+  The snapshot slot carries the latest publication and is the only carrier of non-terminal
+  progress.
+- Pipelined client. `wm::ManagementClient` keeps up to 8 requests in flight
+  (`kPipelineWindow`) and retains terminal replies in send order until they are taken. The
+  serial mode with one request in flight remains for callers that do not enable pipelining.
+- Windows. The service sends consecutive reads as one window. A mutation or the catalog claim
+  travels alone: it is sent after every earlier receipt was observed, and nothing follows it
+  until its own receipt.
+- Read-ahead. A panel may predict the reads that follow a request, typically the remaining pages
+  of a list (`read_ahead`, `read_ahead_pages`). A later identical submission adopts the predicted
+  ticket instead of asking DF again. A prediction is never adopted across a later mutation or
+  catalog claim, and an answered prediction that nobody adopts by the end of the poll that
+  received it is discarded.
+- Lost and unknown. A reply to a later request marks every earlier request still in flight as
+  lost. A lost request and a pipelined ticket that times out both have an unknown outcome: the
+  ticket leaves the window, a late reply to it is ignored, and nothing is replayed.
+- Parked requests. The bridge runs a request only when its client's reply queue has room for a
+  maximal reply. Otherwise the request parks unrun at the head of the queue. It runs when room
+  appears and is dropped unrun after 10 s, which its client reports as unknown.
+- The mailbox layout and the management protocol version are part of this contract, so the
+  bridge and the viewer must be updated together. Mismatched builds fail when the region is
+  opened.
+
+Limitations:
+
+- The transport has passed only the offline gate and the bridge compile lane. It has no
+  protected live acceptance.
+- The bridge serve loop is not unit-tested. `tools/test_bridge_scheduling.cpp` covers the batch
+  and parking predicates, and `tools/test_client_mailbox.cpp` covers the mailbox.
+- A request parked on one client's full reply queue holds every other client's requests for up
+  to 10 s.
 
 ### Windows rendering backend
 

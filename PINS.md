@@ -43,7 +43,7 @@ peer with a different version; there is no negotiation and no backward compatibi
 | Snapshot shared-memory layout | 6 | `kLayoutVersion` in `schema/cpp/shm_layout.h` |
 | Resident terrain grid layout | 6 | `kTerrainLayoutVersion` in `schema/cpp/shm_layout.h` |
 | Session | 12 | `kSessionVersion` in `schema/cpp/session_util.h` |
-| Management protocol | 260 | `kManagementVersion` and `kManagementRegionName` in `schema/cpp/management_util.h`; `schema_version` defaults in `schema/mirror.fbs` |
+| Management protocol | 261 | `kManagementVersion` and `kManagementRegionName` in `schema/cpp/management_util.h`; `schema_version` defaults in `schema/mirror.fbs` |
 
 Rules for changing a version:
 

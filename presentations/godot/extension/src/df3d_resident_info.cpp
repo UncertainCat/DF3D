@@ -3,45 +3,10 @@
 #include <godot_cpp/classes/time.hpp>
 using namespace godot;
 namespace df3d_godot {
-void Df3dWorld::reconcile_resident_icons() {
-    const auto epoch=sessionClient_ && sessionClient_->state().fortressValid?sessionClient_->state().fortressEpoch:0;
-    const auto snapshot=residentInfo_.cached(wm::ResidentInfoDemand::Residents);
-    if(!epoch || !snapshot || snapshot->worldEpoch!=epoch) {
-        residentIcons_.clear();residentIconPublication_.reset();return;
-    }
-    if(snapshot==residentIconPublication_)return;
-    if(!residentIconPublication_ || residentIconPublication_->worldEpoch!=epoch)residentIcons_.clear();
-    std::unordered_set<int32_t> retained;
-    for(const auto& row:snapshot->citizens)retained.insert(row.id);
-    std::erase_if(residentIcons_,[&](const auto& entry){return !retained.contains(entry.first);});
-    residentIconPublication_=snapshot;
-}
-Ref<Texture2D> Df3dWorld::resident_icon(int64_t id) {
-    if(id<0 || id>INT32_MAX || !assets_)return {};
-    reconcile_resident_icons();
-    if(!residentIconPublication_)return {};
-    const auto& rows=residentIconPublication_->citizens;
-    const auto it=std::find_if(rows.begin(),rows.end(),[id](const auto& row){return row.id==id;});
-    if(it==rows.end())return {};
-    auto cached=residentIcons_.find(int32_t(id));
-    if(cached!=residentIcons_.end() && cached->second.source==it->sheetIcon) {
-        cached->second.used=++residentIconUse_;
-        return cached->second.texture;
-    }
-    // Bound GPU residency even if a user scrolls through thousands of residents.
-    if(cached==residentIcons_.end() && residentIcons_.size()>=256) {
-        auto oldest=std::min_element(residentIcons_.begin(),residentIcons_.end(),[](const auto& a,const auto& b){return a.second.used<b.second.used;});
-        residentIcons_.erase(oldest);
-    }
-    auto texture=composite_appearance_texture(it->sheetIcon,false);
-    residentIcons_[int32_t(id)]={it->sheetIcon,texture,++residentIconUse_};
-    return texture;
-}
 void Df3dWorld::update_resident_info() {
     const auto start=Time::get_singleton()->get_ticks_usec();
     const uint64_t epoch=sessionClient_ && sessionClient_->state().fortressValid ? sessionClient_->state().fortressEpoch : 0;
     residentInfo_.update(start/1000,epoch);
-    reconcile_resident_icons();
     creatureInfo_.update(start/1000,epoch);
     residentInfoLastUpdateUs_=Time::get_singleton()->get_ticks_usec()-start;
 }

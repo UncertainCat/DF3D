@@ -1,4 +1,4 @@
-local classify, make_tab_page, profession, make_unit_page, make_unit_log, make_entries, make_tab_snapshot, make_text_snapshot, make_group_snapshot = ...
+local classify, make_tab_page, profession, make_unit_page, make_unit_snapshot, make_entries, make_tab_snapshot, make_text_snapshot, make_group_snapshot = ...
 assert(type(classify)=='function' and type(make_tab_page)=='function')
 -- Bounded, read-only native reports. Never retain native report pointers across updates.
 local scan
@@ -39,7 +39,7 @@ end
 local tab_page=make_tab_page(classify,row)
 local tab_snapshot,_,tab_text=make_tab_snapshot(classify,row)
 local unit_page,unit_row=make_unit_page(profession)
-local unit_log,unit_text=make_unit_log(row)
+local unit_log,unit_text=make_unit_snapshot(row)
 local entries=make_entries(row,unit_row)
 local text_snapshot=make_text_snapshot(row)
 local group_snapshot,group_text=make_group_snapshot(row,unit_row)

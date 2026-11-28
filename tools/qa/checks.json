@@ -1931,19 +1931,6 @@
       ]
     },
     {
-      "id": "test_report_unit_log",
-      "kind": "python",
-      "lane": "core",
-      "command": [
-        "tools/test_report_unit_log.py"
-      ],
-      "completion": "^REPORT_UNIT_LOG_PASS$",
-      "timeout": 45,
-      "prerequisites": [
-        "python_lupa"
-      ]
-    },
-    {
       "id": "test_report_unit_page",
       "kind": "python",
       "lane": "core",

@@ -26,7 +26,6 @@
 #include "report_text_snapshot_script.h"
 #include "report_unit_profession_script.h"
 #include "report_unit_page_script.h"
-#include "report_unit_log_script.h"
 #include "report_unit_snapshot_script.h"
 #include "report_group_snapshot_script.h"
 #include "report_entries_script.h"

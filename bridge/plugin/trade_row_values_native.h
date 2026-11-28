@@ -36,11 +36,4 @@ inline std::optional<std::vector<TradeRowValue>> tradeRowValuesForItems(df::buil
     }
     return result;
 }
-inline std::optional<std::vector<TradeRowValue>> tradeRowValues(df::building* building,
-    size_t caravanIndex,int32_t side,size_t offset,size_t limit) {
-    if(side<0 || side>1 || !limit || limit>64)return {};
-    const auto projected=tradeProjection(building,caravanIndex);if(!projected)return {};
-    const auto& items=(*projected)[side].items;if(offset>items.size())return {};
-    return tradeRowValuesForItems(building,caravanIndex,{items.begin()+offset,items.begin()+std::min(items.size(),offset+limit)});
-}
 }

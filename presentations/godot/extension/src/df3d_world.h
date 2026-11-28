@@ -171,9 +171,7 @@ public:
     godot::Dictionary resident_info_state();
     void demand_creature_info(int64_t id);
     godot::Dictionary creature_info_state(int64_t id);
-    void reconcile_resident_icons();
     godot::Ref<godot::Texture2D> creature_portrait(int64_t id);
-    godot::Ref<godot::Texture2D> resident_icon(int64_t id);
     godot::Ref<godot::Texture2D> item_portrait_icon(const godot::Dictionary& recipe);
     godot::Ref<godot::Texture2D> candidateIcon(const godot::Dictionary& recipe,bool portrait);
     godot::Ref<godot::Texture2D> candidate_icon(const godot::Dictionary& recipe);
@@ -184,7 +182,6 @@ public:
     godot::Ref<godot::Texture2D> composite_appearance_texture(const wm::SelectionAppearance& source, bool framed, bool bodyCell=false);
     godot::Ref<godot::Texture2D> selection_icon(int kind,int64_t id,bool body_cell=false);
     int64_t management_request(const godot::String& domain, const godot::Dictionary& request);
-    int64_t report_request(const godot::Dictionary& data);
     int64_t work_order_request(const godot::Dictionary& data);
     int64_t area_request(const godot::Dictionary& data);
     int64_t construction_request(const godot::Dictionary& request);
@@ -272,7 +269,6 @@ public:
     godot::PackedVector2Array unit_sprite_sizes() const { return spriteSizes_; }
     godot::PackedColorArray unit_scale_params() const { return unitScaleParams_; }
     // Unit draw kind: 0 cube, 1 simple sprite, 2 composite, 3 composite pending, 4 classic glyph.
-    godot::PackedInt32Array unit_sprite_kinds() const { return spriteKinds_; }
 
     // --- classic glyph fallback ---
     // Units drawn as their creature's classic glyph over the last poll().
@@ -388,11 +384,6 @@ protected:
 
 private:
     godot::Ref<godot::Texture2D> itemIcon(int itemType,const godot::Dictionary& appearance,bool genericGroup,int64_t itemId,bool sheet,bool diagonalAmmo=false);
-    struct ResidentIconMemo {
-        wm::SelectionAppearance source;
-        godot::Ref<godot::Texture2D> texture;
-        uint64_t used=0;
-    };
     std::map<std::string, godot::Ref<godot::Texture2D>> uiTextures_;
     wm::ResidentInfoService residentInfo_;
     wm::CreatureInfoService creatureInfo_;
@@ -401,9 +392,6 @@ private:
     std::shared_ptr<const wm::ResidentInfoSnapshot> residentInfoConverted_;
     godot::Dictionary residentInfoRows_;
     uint64_t residentInfoLastUpdateUs_=0;
-    std::unordered_map<int32_t,ResidentIconMemo> residentIcons_;
-    std::shared_ptr<const wm::ResidentInfoSnapshot> residentIconPublication_;
-    uint64_t residentIconUse_=0;
     godot::Dictionary pollManagement(bool includePayload);
     godot::Dictionary managementState(const wm::ManagementState& state, bool includePayload) const;
     bool managementPipelined_ = false;

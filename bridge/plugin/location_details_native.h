@@ -51,22 +51,6 @@ inline LocationRecognitionState locationRecognitionState(const LocationRecogniti
 }
 // Caller owns a DF safe point; returned data retains no native pointers.
 std::optional<LocationRecognitionFacts> observeNativeLocationRecognition(int32_t siteId,int32_t locationId);
-// Recognition transaction primitive, not a standalone recognition action.
-// Caller holds the safe point and validates the complete transaction receipt.
-// Applies native EstablishedTemple thoughts in native active-unit order. Empty
-// optional means rejected before thought writes; returned IDs identify calls to
-// the native thought routine, which owns any further soul/eligibility filtering.
-// No UI objects are borrowed. Diagnostic staging only until the full command lands.
-std::optional<std::vector<int32_t>> applyNativeLocationRecognitionThoughts(int32_t siteId,int32_t locationId);
-// Staged agreement primitive with the same safe-point/receipt contract. Marks
-// and removes the first matching entry from each pending/continuing list, in
-// native order. Not a complete recognition action or replay-safe command.
-std::optional<std::vector<int32_t>> concludeNativeLocationRecognitionAgreements(int32_t siteId,int32_t locationId);
-// Owned unpublished position for the staged recognition transaction. Consumes
-// native RNG; never use as a display preview. Null means unavailable, ineligible,
-// or an existing template that the full transaction should reuse. Caller owns a
-// safe point and must include df/entity_position.h when destroying this result.
-std::unique_ptr<df::entity_position> prepareNativeLocationRecognitionPosition(int32_t siteId,int32_t locationId);
 struct LocationRecognitionReceipt { LocationRecognitionFacts facts; uint64_t revision=0; };
 std::optional<LocationRecognitionReceipt> observeNativeLocationRecognitionReceipt(int32_t siteId,int32_t locationId);
 enum class LocationRecognitionOutcome : uint8_t { Rejected, Applied, Unknown, Stale };

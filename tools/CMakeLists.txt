@@ -74,9 +74,6 @@ if(DF3D_BUILD_TOOLS)
   add_executable(stream_reader_probe stream_reader_probe.cpp)
   target_link_libraries(stream_reader_probe PRIVATE worldmodel)
 
-  add_executable(body_part_stream_probe smoke/body_part_stream_probe.cpp)
-  target_link_libraries(body_part_stream_probe PRIVATE worldmodel)
-
   if(WIN32)
     add_executable(audio_guard audio_guard.cpp)
     target_link_libraries(audio_guard PRIVATE ole32 uuid)

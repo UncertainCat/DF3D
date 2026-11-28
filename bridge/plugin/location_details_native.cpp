@@ -227,21 +227,6 @@ static std::optional<std::vector<int32_t>> applyNativeLocationRecognitionThought
   }
   return ids;
 }
-std::unique_ptr<df::entity_position> prepareNativeLocationRecognitionPosition(int32_t siteId,int32_t locationId) {
-  const auto facts=observeNativeLocationRecognition(siteId,locationId);
-  if(!facts)return {};
-  return prepareNativeLocationRecognitionPositionImpl(*facts);
-}
-std::optional<std::vector<int32_t>> concludeNativeLocationRecognitionAgreements(int32_t siteId,int32_t locationId) {
-  const auto facts=observeNativeLocationRecognition(siteId,locationId);
-  if(!facts)return std::nullopt;
-  return concludeNativeLocationRecognitionAgreementsImpl(*facts);
-}
-std::optional<std::vector<int32_t>> applyNativeLocationRecognitionThoughts(int32_t siteId,int32_t locationId) {
-  const auto facts=observeNativeLocationRecognition(siteId,locationId);
-  if(!facts)return std::nullopt;
-  return applyNativeLocationRecognitionThoughtsImpl(*facts);
-}
 LocationRecognitionOutcome recognizeNativeLocation(int32_t siteId,int32_t locationId,uint64_t expectedRevision) {
   if(!expectedRevision || expectedRevision>uint64_t(INT64_MAX))return LocationRecognitionOutcome::Rejected;
   const auto receipt=observeNativeLocationRecognitionReceipt(siteId,locationId);

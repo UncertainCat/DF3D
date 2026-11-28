@@ -76,14 +76,12 @@ void Df3dWorld::_bind_methods() {
     ClassDB::bind_method(D_METHOD("demand_creature_info", "id"), &Df3dWorld::demand_creature_info);
     ClassDB::bind_method(D_METHOD("creature_info_state", "id"), &Df3dWorld::creature_info_state);
     ClassDB::bind_method(D_METHOD("creature_portrait", "id"), &Df3dWorld::creature_portrait);
-    ClassDB::bind_method(D_METHOD("resident_icon", "id"), &Df3dWorld::resident_icon);
     ClassDB::bind_method(D_METHOD("item_portrait_icon", "recipe"), &Df3dWorld::item_portrait_icon);
     ClassDB::bind_method(D_METHOD("candidate_icon", "recipe"), &Df3dWorld::candidate_icon);
     ClassDB::bind_method(D_METHOD("animal_container_icon", "facts"), &Df3dWorld::animal_container_icon);
     ClassDB::bind_method(D_METHOD("animal_restraint_icon", "facts"), &Df3dWorld::animal_restraint_icon);
     ClassDB::bind_method(D_METHOD("selection_icon", "kind", "id", "body_cell"), &Df3dWorld::selection_icon, DEFVAL(false));
     ClassDB::bind_method(D_METHOD("management_request", "domain", "request"), &Df3dWorld::management_request);
-    ClassDB::bind_method(D_METHOD("report_request", "data"), &Df3dWorld::report_request);
     ClassDB::bind_method(D_METHOD("work_order_request", "data"), &Df3dWorld::work_order_request);
     ClassDB::bind_method(D_METHOD("area_request", "data"), &Df3dWorld::area_request);
     ClassDB::bind_method(D_METHOD("construction_request", "request"), &Df3dWorld::construction_request);
@@ -173,7 +171,6 @@ void Df3dWorld::_bind_methods() {
     ClassDB::bind_method(D_METHOD("unit_sprite_regions"), &Df3dWorld::unit_sprite_regions);
     ClassDB::bind_method(D_METHOD("unit_sprite_sizes"), &Df3dWorld::unit_sprite_sizes);
     ClassDB::bind_method(D_METHOD("unit_scale_params"), &Df3dWorld::unit_scale_params);
-    ClassDB::bind_method(D_METHOD("unit_sprite_kinds"), &Df3dWorld::unit_sprite_kinds);
     ClassDB::bind_method(D_METHOD("map_size"), &Df3dWorld::map_size);
     ClassDB::bind_method(D_METHOD("minimap_data", "z", "resolution"), &Df3dWorld::minimap_data, 256);
     ClassDB::bind_method(D_METHOD("auxiliary_cache_stats"), &Df3dWorld::auxiliary_cache_stats);

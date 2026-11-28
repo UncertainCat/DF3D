@@ -1603,7 +1603,6 @@ int64_t Df3dWorld::management_request(const String& domain, const Dictionary& da
 
 int64_t Df3dWorld::construction_request(const Dictionary& data) { return management_request("construction", data); }
 int64_t Df3dWorld::area_request(const Dictionary& data) { return management_request("areas", data); }
-int64_t Df3dWorld::report_request(const Dictionary& data) { return management_request("reports", data); }
 int64_t Df3dWorld::work_order_request(const Dictionary& data) { return management_request("work_orders", data); }
 int64_t Df3dWorld::save_fortress(bool return_to_menu, const String& checkpoint_name) {
     if (!sessionClient_) { lastError_ = "DF session is unavailable"; return 0; }

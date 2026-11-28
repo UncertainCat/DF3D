@@ -103,7 +103,6 @@ inline bool stageAppointment(Context& owned,size_t index,int32_t unitId,uint32_t
 }
 
 struct DraftChoice {int32_t entityId,positionId,assignmentId,expectedUnitId,unitId;uint32_t draftSlot=0;};
-struct DraftRow {int32_t entityId,positionId,assignmentId,unitId,nemesisId,histfigId;uint32_t draftSlot=0;};
 // Preparation restores read-only scratch before returning. In particular these
 // guards must not surround a subsequent simulation commit.
 inline bool prepareDraft(Context& owned,const std::vector<DraftChoice>& choices,uint64_t expectedRevision=0) {
@@ -146,20 +145,6 @@ inline bool prepareDraft(Context& owned,const std::vector<DraftChoice>& choices,
         if(!stageAppointment(owned,target,choice.unitId,ordinal))return false;
     }
     return true;
-}
-
-// No pointers survive the preview and no native menu state is consulted.
-inline std::optional<std::vector<DraftRow>> draftPreview(const std::vector<DraftChoice>& choices) {
-    if(!ready())return std::nullopt;
-    Context owned(reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr)));
-    if(!prepareDraft(owned,choices))return std::nullopt;
-    std::vector<DraftRow> rows;
-    for(size_t i=0;i<owned.value.noblelist.size();++i) {
-        const auto* row=owned.value.noblelist[i];if(!row || !row->ep)return std::nullopt;
-        rows.push_back({row->enid,row->ep->id,row->epp?row->epp->id:-1,row->un?row->un->id:-1,
-            row->nem?row->nem->id:-1,owned.value.spec_hfid[i],owned.slot(row)});
-    }
-    return rows;
 }
 
 inline bool draftCommitReady() {

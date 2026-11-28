@@ -37,15 +37,6 @@ struct SearchStorage {
         world->pathfinder.pathstart=generation;world->pathfinder.pathclear=clear;
     }
 };
-inline uint64_t storageHash() {
-    uint64_t h=UINT64_C(14695981039346656037);
-    auto add=[&](const void* p,size_t n){auto* b=static_cast<const uint8_t*>(p);while(n--){h^=*b++;h*=UINT64_C(1099511628211);}};
-    auto* w=df::global::world;auto* base=reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
-    add(&w->pathfinder.pathstart,sizeof(w->pathfinder.pathstart));add(&w->pathfinder.pathclear,sizeof(w->pathfinder.pathclear));
-    add(base+0x1bb3700,frontierBytes);
-    for(auto* b:w->map.map_blocks)if(b)add(&b->path_cost,sizeof(b->path_cost));
-    return h;
-}
 }
 struct DepotItemDistance {int32_t id=-1,distance=-1,rawDistance=-30000;};
 inline std::optional<std::vector<DepotItemDistance>> depotItemDistances(df::building* building,const std::vector<df::item*>& items) {
@@ -244,9 +235,5 @@ inline DepotSettingOutcome depotSetHaulBatch(df::building* building,const std::v
            (row.delivered && row.item->flags.bits.in_building!=row.desired))return DepotSettingOutcome::Unknown;
     }
     return DepotSettingOutcome::Applied;
-}
-inline DepotSettingOutcome depotSetHaul(df::building* building,df::item* item,uint64_t expectedFlags,bool desired) {
-    if(!item)return DepotSettingOutcome::Rejected;
-    return depotSetHaulBatch(building,{{item->id,expectedFlags,desired}});
 }
 }

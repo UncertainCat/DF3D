@@ -11,7 +11,6 @@
 #include <string>
 #include <vector>
 namespace df3d_justice {
-struct IntelligenceActor {int32_t historicalFigure=-1,identity=-1;std::string name,searchName;std::vector<int32_t> aliases;};
 // Isolate2b6832's actor membership/name pass from2b6760's mutable organization
 // scratch and menu insertion. Names and search normalization still come from DF.
 inline bool intelligenceActorsReady(){
@@ -32,33 +31,5 @@ inline bool intelligenceActorsReady(){
         };
         for(const auto& p:pins){uint64_t hash=UINT64_C(14695981039346656037);for(size_t i=0;i<p.length;++i){hash^=base[p.at+i];hash*=UINT64_C(1099511628211);}if(hash!=p.hash)return false;}return true;
     }();return pinned;
-}
-inline std::optional<std::vector<IntelligenceActor>> intelligenceActors(std::string query={}){
-    if(!intelligenceActorsReady() || query.size()>512)return std::nullopt;
-    const auto* base=reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
-    const auto* entity=df::global::plotinfo->main.fortress_entity;std::vector<IntelligenceActor> result;
-    if(!entity || !entity->evidence_repository)return result;
-    const auto& files=entity->evidence_repository->hf_file;if(files.size()>65536)return std::nullopt;
-    const auto normalize=reinterpret_cast<void(*)(std::string*)>(base+0x52cee0);normalize(&query);
-    const auto name=[base](const df::language_name& source){auto owned=source;std::string value;reinterpret_cast<void(*)(df::language_name*,std::string*,bool,bool)>(base+0xa946e0)(&owned,&value,true,false);return value;};
-    for(const auto* file:files){
-        if(!file || file->used_identity.size()>65536)return std::nullopt;
-        const auto* figure=df::historical_figure::find(file->hfid);if(!figure)continue;
-        IntelligenceActor row;row.historicalFigure=file->hfid;row.aliases=file->used_identity;
-        if(file->flags.bits.basic_name_attached_to_visual)row.name=figure->name.has_name?name(figure->name):"Nameless";
-        else if(!row.aliases.empty()){
-            auto* identity=df::identity::find(row.aliases.front());row.name="Nameless";
-            if(identity){row.identity=identity->id;auto owned=*identity;
-                const auto* source=reinterpret_cast<const df::language_name*(*)(df::identity*)>(base+0xc3a4f0)(&owned);
-                if(source && source->has_name)row.name=name(*source);
-            }
-        }else row.name="Unidentified";
-        if(row.name.size()>16384)return std::nullopt;
-        row.searchName=row.name;normalize(&row.searchName);
-        if(row.searchName.find(query)!=std::string::npos)result.push_back(std::move(row));
-    }
-    //479a20 inserts after equal normalized names, preserving evidence order.
-    std::stable_sort(result.begin(),result.end(),[](const auto& a,const auto& b){return a.searchName<b.searchName;});
-    return result;
 }
 }

@@ -1078,9 +1078,6 @@ inline bool constructedItemDescriptionDispatch(df::item* item) {
     }
     return true;
 }
-inline bool boxItemDescriptionDispatch(df::item* item) {
-    return item && item->getType()==df::item_type::BOX && constructedItemDescriptionDispatch(item);
-}
 inline bool itemDescriptionDispatch(df::item* item) {
     return (simpleItemDescriptionDispatch(item) || constructedItemDescriptionDispatch(item) || corpseItemDescriptionDispatch(item)) && itemWrittenInputsReady(item);
 }

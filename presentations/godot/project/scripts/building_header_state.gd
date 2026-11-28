@@ -64,10 +64,15 @@ func refresh() -> void:
 	if building_id<0 or ticket!=0 or name_session!=null or phase in [Phase.Closed,Phase.Unavailable]:return
 	_read()
 
+# The read open(id) submits. An owner that already knows which building a
+# pending selection will resolve to may offer it to the service as read-ahead.
+static func read_intent(id: int) -> Dictionary:
+	return {"action":C.ManagementAction.ProductionInspect,"building_header":true,"building_id":id}
+
 func _read() -> void:
 	_retire_refresh()
 	snapshot={};phase=Phase.Reading
-	_send({"action":C.ManagementAction.ProductionInspect,"building_header":true,"building_id":building_id})
+	_send(read_intent(building_id))
 
 func begin_name_entry() -> bool:
 	if phase!=Phase.Ready or ticket!=0 or name_session!=null or snapshot.get("type",-1) not in SUPPORTED_TYPES or snapshot.get("removing",true) or snapshot.stage!=snapshot.max_stage:return false

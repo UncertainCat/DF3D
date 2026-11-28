@@ -996,6 +996,18 @@
       ]
     },
     {
+      "id": "semantic_action_pipeline_test",
+      "lane": "core",
+      "kind": "godot",
+      "script": "res://tests/semantic_action_pipeline_test.gd",
+      "completion": "^SEMANTIC_ACTION_PIPELINE_TEST PASS$",
+      "timeout": 30,
+      "prerequisites": [
+        "extension_build"
+      ],
+      "notes": "Deterministic work counts for the management channel: safe points and frames needed by batched reads, read-ahead pages and a Tasks list, against the serial contract. No clocks, no live producer."
+    },
+    {
       "id": "building_removal_test",
       "lane": "assets",
       "kind": "godot",

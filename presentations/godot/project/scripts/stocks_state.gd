@@ -27,6 +27,8 @@ func dispose() -> void:
 	close()
 	if service!=null and service.session_changed.is_connected(_session_changed):service.session_changed.disconnect(_session_changed)
 	service=null
+# The category the last opening settled on; only a prediction for the next.
+var _opened_category:=-1
 func _clear() -> void:categories=[];groups=[];items={}
 func _retire() -> void:
 	generation+=1;var previous:=ticket;ticket=0
@@ -36,7 +38,12 @@ func close() -> void:
 	last_result={};phase=Phase.Closed;changed.emit()
 func _session_changed() -> void:
 	close();phase=Phase.Unavailable;changed.emit()
-func open() -> void:close();_read()
+func open() -> void:
+	close();_read()
+	# Opening reads the categories, then the first one DF lists. That choice is
+	# usually the same as last time: let its read travel with the first.
+	if ticket!=0 and _opened_category>=0 and service.has_method("read_ahead"):
+		service.read_ahead("stocks_menu",[_read_intent(_opened_category,[])])
 func key(row: Dictionary) -> String:return "%d:%d:%d:%d"%[row.type,row.subtype,row.subcat1,row.subcat2]
 func visible_categories() -> Array:return categories.filter(func(row):return row.matches)
 func expanded(row: Dictionary) -> bool:return expansion.get(key(row),row.expanded)
@@ -97,9 +104,11 @@ func navigate(id: int,inspect: bool) -> void:
 		destination_ready.emit(tile,id,inspect))
 	if ticket==0:phase=Phase.Unavailable
 	changed.emit()
+func _read_intent(value: int,ids: Array) -> Dictionary:
+	return {"action":C.ManagementAction.StocksMenuRead,"category":value,"query":_active_query,"item_ids":ids.duplicate()}
 func _read(ids: Array=[]) -> void:
 	_clear();phase=Phase.Reading
-	_submit({"action":C.ManagementAction.StocksMenuRead,"category":category,"query":_active_query,"item_ids":ids.duplicate()})
+	_submit(_read_intent(category,ids))
 func _integer(value: Variant,low: int,high: int) -> bool:return typeof(value)==TYPE_INT and value>=low and value<=high
 func _text(value: Variant,limit: int,empty: bool=true) -> bool:
 	return typeof(value)==TYPE_STRING and (empty or not value.is_empty()) and value.to_utf8_buffer().size()<=limit
@@ -165,6 +174,7 @@ func _submit(intent: Dictionary) -> void:
 		if choices.is_empty():selected=int(categories[0].type)
 		elif not choices.any(func(row):return row.type==category):selected=int(choices[0].type)
 		if selected!=category:
+			if category==-1 and _active_query.is_empty():_opened_category=selected
 			category=selected;expansion={};first_item=0;_read();return
 		if not _queries.is_empty():_active_query=_queries.pop_front();_read();return
 		last_result={};phase=Phase.Ready;changed.emit())

@@ -39,4 +39,14 @@ uint32_t advance(const Table& table,uint32_t& active,uint32_t& start,uint32_t bu
     }
     return initial-budget;
 }
+// Whether another queued request may be served at this same safe point. Only a
+// request that finished at once without changing DF may be followed: a mutation
+// ends the batch so later requests observe the game after DF has run a frame, a
+// pending request keeps the queue to itself, and a spent step budget leaves
+// nothing for the next helper. The count and time caps are soft, consulted
+// between requests only.
+constexpr bool continueBatch(unsigned servedCount,unsigned maximum,bool served,bool pending,
+                             bool mutated,uint32_t remainingSteps,bool withinTime) {
+    return servedCount<maximum && served && !pending && !mutated && remainingSteps!=0 && withinTime;
+}
 } // namespace df3d_builder

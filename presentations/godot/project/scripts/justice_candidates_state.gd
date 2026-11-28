@@ -138,6 +138,8 @@ func _page() -> void:
 		if cursor_id<0 and not rows.is_empty():cursor_id=rows[0].unit_id
 		phase=Phase.Ready;changed.emit())
 	if ticket==0:phase=Phase.Unavailable
+	# Later pages carry the candidate revision the first page fixed.
+	if ticket!=0 and candidate_revision!=0 and service.has_method("read_ahead_pages"):service.read_ahead_pages("justice",intent,_total,32)
 	changed.emit()
 func convict(id: int) -> void:
 	if interrogate:return

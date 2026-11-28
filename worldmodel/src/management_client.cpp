@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <deque>
 
 #include "management_codecs.h"
 #include "management_enum_checks.inc"
@@ -13,12 +14,30 @@ struct ManagementClient::Impl {
   std::unique_ptr<detail::RequestChannel> channel;
   std::vector<uint8_t> publicScratch;
 #endif
+  // One sent request. While its oversized reply is fetched page by page,
+  // transportSeq..transportLast are the continuation requests still awaiting
+  // their page, in order; otherwise both equal seq. done holds a terminal reply
+  // that waits for earlier requests so replies leave in send order.
+  struct Flight {
+    uint64_t seq=0, transportSeq=0, transportLast=0;
+    ManagementAction action=ManagementAction::Catalog;
+    bool paging=false;
+    df3d::stocks_pages::Assembly assembly;
+    std::optional<ManagementState> done;
+  };
   std::vector<uint8_t> scratch;
-  df3d::stocks_pages::Assembly assembly;
   std::vector<uint8_t> assembled;
-  uint64_t transportSeq=0;
-  ManagementAction logicalAction=ManagementAction::Catalog;
-  bool paging=false;
+  std::deque<Flight> flights;
+  std::deque<ManagementState> completed;
+  // Revision of the last reply taken from the mailbox queue; the snapshot
+  // holding that same publication is not a second reply.
+  uint64_t queuedRevision=0;
+  bool queuedAny=false;
+  bool pipelined=false;
+  // Continuations a pipelined owner requests at once: with a full window of
+  // maximal replies they still fit the mailbox queue.
+  static constexpr uint32_t kPageWindow=12;
+  void reset() { flights.clear();completed.clear();assembled.clear(); }
 };
 ManagementClient::ManagementClient() : impl_(new Impl) {}
 ManagementClient::~ManagementClient() = default;
@@ -54,14 +73,23 @@ std::unique_ptr<ManagementClient> ManagementClient::open(std::string& error,
   return {};
 #endif
 }
+void ManagementClient::setPipelined(bool enabled) { impl_->pipelined=enabled; }
+size_t ManagementClient::inFlight() const { return impl_->flights.size(); }
+const ManagementState* ManagementClient::completed() const {
+  return impl_->completed.empty() ? nullptr : &impl_->completed.front();
+}
+void ManagementClient::takeCompleted() {
+  if (!impl_->completed.empty()) impl_->completed.pop_front();
+}
 bool ManagementClient::poll() {
 #ifdef _WIN32
   auto& i = *impl_;
+  using Flight = Impl::Flight;
   if (!i.channel->alive()) {
     state_ = {};
     state_.status = ManagementStatus::Rejected;
     error_ = state_.message = "DF process or management bridge ended";
-    pending_ = 0;i.assembly.reset();i.assembled.clear();i.paging=false;
+    i.reset();
     return false;
   }
   // Public metadata announces world changes; private replies survive other clients.
@@ -75,120 +103,197 @@ bool ManagementClient::poll() {
         broadcast = candidate;
     }
   }
-  auto n = i.channel->readReply(i.scratch.data(), i.scratch.size());
-  if (broadcast && (!n || state_.worldEpoch != broadcast->world_epoch())) {
-    if (state_.worldEpoch != broadcast->world_epoch()) {
-      pending_ = 0;i.assembly.reset();i.assembled.clear();i.paging=false;
-      catalogReady_ = false;
-      state_ = {};
-      state_.worldEpoch = broadcast->world_epoch();
-      state_.status = ManagementStatus::Idle;
-      state_.message = "World changed; refresh catalog";
-      return true;
-    }
-    if (!n)
-      return false;
-  }
-  if (!n)
-    return false;
-  flatbuffers::Verifier v(i.scratch.data(), n);
-  if (!v.VerifyBuffer<m::ManagementState>(nullptr)) {
-    error_ = "Malformed management state";
-    return false;
-  }
-  auto* s = flatbuffers::GetRoot<m::ManagementState>(i.scratch.data());
-  if (auto e = m::validateManagementState(*s)) {
-    error_ = *e;
-    return false;
-  }
-  if (s->client_id() != clientId_)
-    return false;
-  if (broadcast && s->world_epoch() != broadcast->world_epoch())
-    return false;
-  const auto failTransfer=[&](const char* why) {
-    const auto epoch=state_.worldEpoch;state_={};state_.worldEpoch=epoch;state_.revision=s->revision();
-    state_.requestSeq=pending_;state_.action=i.logicalAction;state_.status=ManagementStatus::Rejected;
-    if(i.logicalAction==ManagementAction::StocksGroupApply || i.logicalAction==ManagementAction::StocksItemApply) {
-      state_.stocksMenu.emplace();state_.stocksMenu->outcome=StocksMenuOutcome::Unknown;
-    }
-    if(i.logicalAction==ManagementAction::DisplayCommit || i.logicalAction==ManagementAction::DisplayRemove) {
-      state_.display.emplace();state_.display->outcome=DisplayOutcome::Unknown;
-    }
-    error_=why;pending_=0;i.assembly.reset();i.assembled.clear();i.paging=false;return true;
-  };
-  if(s->stocks_page() || s->production_page() || s->display_page()) {
-    if(!pending_ || s->request_seq()!=i.transportSeq)return false;
-    const bool production=i.logicalAction==ManagementAction::ProductionInspect ||
-        i.logicalAction==ManagementAction::ProductionQueue || i.logicalAction==ManagementAction::ProductionJobEdit;
-    const bool display=i.logicalAction>=ManagementAction::DisplayRead && i.logicalAction<=ManagementAction::DisplayRemove;
-    const bool stocks=i.logicalAction==ManagementAction::StocksMenuRead ||
-        i.logicalAction==ManagementAction::StocksGroupApply || i.logicalAction==ManagementAction::StocksItemApply;
-    if((production && !s->production_page()) || (stocks && !s->stocks_page()) || (display && !s->display_page()) || (!production && !stocks && !display))
-      return failTransfer("Mismatched reply family");
-    const auto continuationAction=display?ManagementAction::DisplayRead:production?ManagementAction::ProductionInspect:ManagementAction::StocksMenuRead;
-    df3d::stocks_pages::Page part;
-    const auto copyPage=[&](const auto* page) {
-      part={{s->world_epoch(),s->client_id(),page->request_seq()},page->total(),page->offset(),
-        {page->bytes()->begin(),page->bytes()->end()}};
-    };
-    if(display)copyPage(s->display_page());else if(production)copyPage(s->production_page());else copyPage(s->stocks_page());
-    if(part.identity.request!=pending_ || s->world_epoch()!=state_.worldEpoch ||
-       s->action()!=m::ManagementAction(i.paging?continuationAction:i.logicalAction))return failTransfer("Mismatched reply page");
-    if(!i.assembly.append(part))return failTransfer("Invalid reply sequence");
-    i.paging=true;
-    if(!i.assembly.complete()) {
-      ManagementRequest continuation;continuation.action=continuationAction;
-      if(display) {
-        continuation.displayReplyRequest=pending_;continuation.displayReplyOffset=i.assembly.nextOffset();
-      } else if(production) {
-        continuation.productionReplyRequest=pending_;continuation.productionReplyOffset=i.assembly.nextOffset();
-      } else {
-        continuation.stocksMenu.pageRequest=pending_;continuation.stocksMenu.pageOffset=i.assembly.nextOffset();
-      }
-      flatbuffers::FlatBufferBuilder command;
-      detail::management::encodeRequest(command,continuation,clientId_,seq_+1,state_.worldEpoch);
-      if(m::validateConstructionRequest(*flatbuffers::GetRoot<m::ConstructionRequest>(command.GetBufferPointer())) ||
-         !i.channel->push(command.GetBufferPointer(),command.GetSize()))return failTransfer("Reply continuation unavailable");
-      i.transportSeq=++seq_;return false;
-    }
-    i.assembled=std::move(*i.assembly.take());
-    flatbuffers::Verifier complete(i.assembled.data(),i.assembled.size());
-    if(!complete.VerifyBuffer<m::ManagementState>(nullptr))return failTransfer("Malformed complete reply");
-    s=flatbuffers::GetRoot<m::ManagementState>(i.assembled.data());
-    if(s->stocks_page() || s->production_page() || s->display_page() || m::validateManagementState(*s) || s->client_id()!=clientId_ || s->world_epoch()!=state_.worldEpoch ||
-       s->request_seq()!=pending_ || s->action()!=m::ManagementAction(i.logicalAction) ||
-       (display?!s->display():production?!s->production():!s->stocks_menu()))return failTransfer("Mismatched complete reply");
-    i.paging=false;
-  }else if(i.paging) {
-    if(s->request_seq()!=i.transportSeq)return false;
-    return failTransfer("Reply capture unavailable");
-  }
-  if (s->revision() == state_.revision)
-    return false;
-  if (state_.worldEpoch && state_.worldEpoch != s->world_epoch()) {
-    pending_ = 0;
+  if (broadcast && state_.worldEpoch != broadcast->world_epoch()) {
+    i.reset();
     catalogReady_ = false;
     state_ = {};
+    state_.worldEpoch = broadcast->world_epoch();
+    state_.status = ManagementStatus::Idle;
+    state_.message = "World changed; refresh catalog";
+    return true;
   }
-  ManagementState next = detail::management::decodeState(s);
-  if (pending_ && next.requestSeq < pending_) {
-    next.requestSeq = pending_;
-    next.status = ManagementStatus::Pending;
-  } else if (pending_ && next.status != ManagementStatus::Pending)
-    pending_ = 0;
-  if (s->client_id() == clientId_ && next.action == ManagementAction::Catalog &&
-      next.status == ManagementStatus::Ok)
-    catalogReady_ = true;
-  state_ = std::move(next);
-  error_.clear();
-  return true;
+  const auto unknownWrite=[](ManagementState& value,ManagementAction action) {
+    if(action==ManagementAction::StocksGroupApply || action==ManagementAction::StocksItemApply) {
+      value.stocksMenu.emplace();value.stocksMenu->outcome=StocksMenuOutcome::Unknown;
+    }
+    if(action==ManagementAction::DisplayCommit || action==ManagementAction::DisplayRemove) {
+      value.display.emplace();value.display->outcome=DisplayOutcome::Unknown;
+    }
+  };
+  // Replies leave in send order. A pipelined owner takes them from the queue;
+  // otherwise the newest replaces state().
+  const auto release=[&] {
+    while(!i.flights.empty() && i.flights.front().done) {
+      auto done=std::move(*i.flights.front().done);i.flights.pop_front();
+      if(!i.pipelined){state_=std::move(done);continue;}
+      state_={};state_.worldEpoch=done.worldEpoch;state_.revision=done.revision;state_.requestSeq=done.requestSeq;
+      state_.action=done.action;state_.status=done.status;state_.message=done.message;
+      i.completed.push_back(std::move(done));
+    }
+  };
+  const auto consume=[&](const uint8_t* bytes,size_t n)->bool {
+    flatbuffers::Verifier v(bytes, n);
+    if (!v.VerifyBuffer<m::ManagementState>(nullptr)) {
+      error_ = "Malformed management state";
+      return false;
+    }
+    auto* s = flatbuffers::GetRoot<m::ManagementState>(bytes);
+    if (auto e = m::validateManagementState(*s)) {
+      error_ = *e;
+      return false;
+    }
+    if (s->client_id() != clientId_)
+      return false;
+    if (broadcast && s->world_epoch() != broadcast->world_epoch())
+      return false;
+    const auto failTransfer=[&](Flight& f,const char* why) {
+      ManagementState failed;failed.worldEpoch=state_.worldEpoch;failed.revision=s->revision();
+      failed.requestSeq=f.seq;failed.action=f.action;failed.status=ManagementStatus::Rejected;
+      unknownWrite(failed,f.action);
+      error_=why;f.paging=false;f.assembly.reset();i.assembled.clear();
+      f.done=std::move(failed);release();return true;
+    };
+    const auto byTransport=[&](uint64_t seq)->Flight* {
+      for(auto& f:i.flights)if(f.transportSeq==seq)return &f;
+      return nullptr;
+    };
+    if(s->stocks_page() || s->production_page() || s->display_page()) {
+      Flight* f=byTransport(s->request_seq());
+      if(!f || f->done)return false;
+      const bool production=f->action==ManagementAction::ProductionInspect ||
+          f->action==ManagementAction::ProductionQueue || f->action==ManagementAction::ProductionJobEdit;
+      const bool display=f->action>=ManagementAction::DisplayRead && f->action<=ManagementAction::DisplayRemove;
+      const bool stocks=f->action==ManagementAction::StocksMenuRead ||
+          f->action==ManagementAction::StocksGroupApply || f->action==ManagementAction::StocksItemApply;
+      if((production && !s->production_page()) || (stocks && !s->stocks_page()) || (display && !s->display_page()) || (!production && !stocks && !display))
+        return failTransfer(*f,"Mismatched reply family");
+      const auto continuationAction=display?ManagementAction::DisplayRead:production?ManagementAction::ProductionInspect:ManagementAction::StocksMenuRead;
+      df3d::stocks_pages::Page part;
+      const auto copyPage=[&](const auto* page) {
+        part={{s->world_epoch(),s->client_id(),page->request_seq()},page->total(),page->offset(),
+          {page->bytes()->begin(),page->bytes()->end()}};
+      };
+      if(display)copyPage(s->display_page());else if(production)copyPage(s->production_page());else copyPage(s->stocks_page());
+      if(part.identity.request!=f->seq || s->world_epoch()!=state_.worldEpoch ||
+         s->action()!=m::ManagementAction(f->paging?continuationAction:f->action))return failTransfer(*f,"Mismatched reply page");
+      if(!f->assembly.append(part))return failTransfer(*f,"Invalid reply sequence");
+      f->paging=true;
+      if(!f->assembly.complete()) {
+        // Later pages of this round are already requested and arrive in order.
+        if(f->transportSeq<f->transportLast){++f->transportSeq;return false;}
+        // The capture is immutable, so every missing page is known now. A
+        // pipelined owner requests them together and the producer serves them
+        // at one safe point; otherwise one page per request, as before.
+        const uint32_t offset=f->assembly.nextOffset();
+        const uint32_t missing=(part.total-offset+df3d::stocks_pages::pageBytes-1)/df3d::stocks_pages::pageBytes;
+        const uint32_t count=i.pipelined?std::min(missing,Impl::kPageWindow):1u;
+        uint64_t first=0;
+        for(uint32_t k=0;k<count;++k) {
+          const uint32_t at=offset+k*df3d::stocks_pages::pageBytes;
+          ManagementRequest continuation;continuation.action=continuationAction;
+          if(display) {
+            continuation.displayReplyRequest=f->seq;continuation.displayReplyOffset=at;
+          } else if(production) {
+            continuation.productionReplyRequest=f->seq;continuation.productionReplyOffset=at;
+          } else {
+            continuation.stocksMenu.pageRequest=f->seq;continuation.stocksMenu.pageOffset=at;
+          }
+          flatbuffers::FlatBufferBuilder command;
+          detail::management::encodeRequest(command,continuation,clientId_,seq_+1,state_.worldEpoch);
+          if(m::validateConstructionRequest(*flatbuffers::GetRoot<m::ConstructionRequest>(command.GetBufferPointer())) ||
+             !i.channel->push(command.GetBufferPointer(),command.GetSize())) {
+            if(!first)return failTransfer(*f,"Reply continuation unavailable");
+            break; // The pages already requested still arrive; ask again after them.
+          }
+          ++seq_;if(!first)first=seq_;
+        }
+        f->transportSeq=first;f->transportLast=seq_;return false;
+      }
+      i.assembled=std::move(*f->assembly.take());
+      flatbuffers::Verifier complete(i.assembled.data(),i.assembled.size());
+      if(!complete.VerifyBuffer<m::ManagementState>(nullptr))return failTransfer(*f,"Malformed complete reply");
+      s=flatbuffers::GetRoot<m::ManagementState>(i.assembled.data());
+      if(s->stocks_page() || s->production_page() || s->display_page() || m::validateManagementState(*s) || s->client_id()!=clientId_ || s->world_epoch()!=state_.worldEpoch ||
+         s->request_seq()!=f->seq || s->action()!=m::ManagementAction(f->action) ||
+         (display?!s->display():production?!s->production():!s->stocks_menu()))return failTransfer(*f,"Mismatched complete reply");
+      f->paging=false;
+    } else {
+      // Anything but a page in answer to a requested page ends that transfer.
+      for(auto& f:i.flights)
+        if(f.paging && !f.done && f.transportSeq<=s->request_seq() && s->request_seq()<=f.transportLast)
+          return failTransfer(f,"Reply capture unavailable");
+      // A lone request being fetched ignores every other publication.
+      if(!i.pipelined && !i.flights.empty() && i.flights.front().paging)return false;
+    }
+    if (s->revision() == state_.revision)
+      return false;
+    if (state_.worldEpoch && state_.worldEpoch != s->world_epoch()) {
+      i.reset();
+      catalogReady_ = false;
+      state_ = {};
+    }
+    ManagementState next = detail::management::decodeState(s);
+    const uint64_t front = i.flights.empty() ? 0 : i.flights.front().seq;
+    Flight* answered = nullptr;
+    if (front && next.requestSeq < front) {
+      next.requestSeq = front;
+      next.status = ManagementStatus::Pending;
+    } else if (front && next.status != ManagementStatus::Pending) {
+      for (auto& f : i.flights) {
+        if (f.seq == next.requestSeq) { answered = &f; break; }
+        // The producer answers one client in order: a later terminal reply
+        // means this earlier request was dropped without one.
+        if (f.seq > next.requestSeq || f.done || f.paging) continue;
+        ManagementState lost;lost.worldEpoch=next.worldEpoch;lost.requestSeq=f.seq;lost.action=f.action;
+        lost.status=ManagementStatus::Rejected;lost.replyLost=true;
+        lost.message="Management reply was lost; the outcome is unknown";
+        unknownWrite(lost,f.action);f.done=std::move(lost);
+      }
+      if (answered && answered->done) return false;
+    }
+    if (s->client_id() == clientId_ && next.action == ManagementAction::Catalog &&
+        next.status == ManagementStatus::Ok)
+      catalogReady_ = true;
+    if (answered) answered->done = std::move(next);
+    release();
+    if (!answered) state_ = std::move(next);
+    error_.clear();
+    return true;
+  };
+  bool changed = false;
+  for (;;) {
+    const auto n = i.channel->popReply(i.scratch.data(), i.scratch.size());
+    if (n == SIZE_MAX) {
+      error_ = "Malformed management reply queue";
+      i.channel->discardReplies();
+      break;
+    }
+    if (!n) break;
+    flatbuffers::Verifier peek(i.scratch.data(), n);
+    if (peek.VerifyBuffer<m::ManagementState>(nullptr)) {
+      i.queuedRevision = flatbuffers::GetRoot<m::ManagementState>(i.scratch.data())->revision();
+      i.queuedAny = true;
+    }
+    changed = consume(i.scratch.data(), n) || changed;
+  }
+  // The snapshot is the only carrier of non-terminal progress, and the
+  // fallback for a reply the queue could not hold.
+  const auto n = i.channel->readReply(i.scratch.data(), i.scratch.size());
+  if (n) {
+    flatbuffers::Verifier peek(i.scratch.data(), n);
+    const bool repeated = i.queuedAny && peek.VerifyBuffer<m::ManagementState>(nullptr) &&
+        flatbuffers::GetRoot<m::ManagementState>(i.scratch.data())->revision() == i.queuedRevision;
+    if (!repeated) changed = consume(i.scratch.data(), n) || changed;
+  }
+  return changed;
 #else
   return false;
 #endif
 }
 uint64_t ManagementClient::send(const ManagementRequest& r) {
 #ifdef _WIN32
-  if (!impl_->channel->alive()) {
+  auto& i = *impl_;
+  if (!i.channel->alive()) {
     error_ = "DF process ended";
     return 0;
   }
@@ -196,7 +301,7 @@ uint64_t ManagementClient::send(const ManagementRequest& r) {
     error_ = "Retired management action";
     return 0;
   }
-  if (pending_) {
+  if (i.flights.size() >= (i.pipelined ? kPipelineWindow : size_t(1))) {
     error_ = "Wait for the current management request";
     return 0;
   }
@@ -211,14 +316,16 @@ uint64_t ManagementClient::send(const ManagementRequest& r) {
     error_ = *e;
     return 0;
   }
-  if (!impl_->channel->push(b.GetBufferPointer(), b.GetSize())) {
+  if (!i.channel->push(b.GetBufferPointer(), b.GetSize())) {
     error_ = "Management queue full";
     return 0;
   }
-  pending_ = ++seq_;
-  impl_->transportSeq=pending_;impl_->logicalAction=r.action;impl_->paging=false;impl_->assembled.clear();
-  impl_->assembly.begin({state_.worldEpoch,clientId_,pending_});
-  state_.requestSeq = pending_;
+  Impl::Flight flight;
+  flight.seq = flight.transportSeq = flight.transportLast = ++seq_;
+  flight.action = r.action;
+  flight.assembly.begin({state_.worldEpoch, clientId_, seq_});
+  i.flights.push_back(std::move(flight));
+  state_.requestSeq = seq_;
   state_.status = ManagementStatus::Pending;
   error_.clear();
   return seq_;

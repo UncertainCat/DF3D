@@ -53,4 +53,6 @@ func _detail_page() -> void:
 		if _detail_pending.crimes.size()<_detail_pending.total:_detail_page();return
 		detail=_detail_pending;_detail_pending={};_detail_seen={};phase=Phase.Ready;changed.emit())
 	if ticket==0:phase=Phase.Unavailable
+	# Later sentence pages carry the case revision and total the first page fixed.
+	if ticket!=0 and not _detail_pending.is_empty() and service.has_method("read_ahead_pages"):service.read_ahead_pages("justice",intent,_detail_pending.total,32)
 	changed.emit()

@@ -25,6 +25,18 @@ inline MailboxOwner* mailboxOwner(RegionHeader* r) {
 inline std::string mailboxName(const std::string& channel, uint64_t generation, uint64_t id) {
     return channel+"_reply_"+std::to_string(generation)+"_"+std::to_string(id);
 }
+// The mailbox's command ring carries replies from the bridge to its one client:
+// terminal results and reply pages in completion order, so a client may keep
+// several requests in flight. Sixteen snapshot capacities hold a full pipeline
+// window of maximal replies plus one reply page for each. The snapshot slot
+// still holds the latest publication of any status.
+inline constexpr uint32_t replyRingCapacity(uint32_t capacity) { return capacity*16; }
+// Bridge side, the mailbox's only writer. A reply the ring cannot hold remains
+// readable from the snapshot until the next publication replaces it.
+inline bool publishReply(RegionHeader* mailbox,const uint8_t* bytes,size_t size,uint64_t revision,bool queued) {
+    const bool queuedOk=!queued || (size<=UINT32_MAX && pushCommand(mailbox,bytes,uint32_t(size)));
+    return publishSnapshot(mailbox,bytes,size,revision) && queuedOk;
+}
 inline uint64_t processCreated(HANDLE process) {
     FILETIME c{},e{},k{},u{};
     return GetProcessTimes(process,&c,&e,&k,&u) ? (uint64_t(c.dwHighDateTime)<<32)|c.dwLowDateTime : 0;
@@ -53,12 +65,12 @@ public:
             if(!id)continue;
             auto result=std::make_unique<ClientMailbox>();
             const auto name=mailboxName(channel,generation,id);
-            result->mapping_=CreateFileMappingA(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,DWORD(regionSize(capacity,8)),name.c_str());
+            result->mapping_=CreateFileMappingA(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,DWORD(regionSize(capacity,replyRingCapacity(capacity))),name.c_str());
             if(!result->mapping_)return {};
             if(GetLastError()==ERROR_ALREADY_EXISTS)continue;
-            result->region_=static_cast<RegionHeader*>(MapViewOfFile(result->mapping_,FILE_MAP_ALL_ACCESS,0,0,regionSize(capacity,8)));
+            result->region_=static_cast<RegionHeader*>(MapViewOfFile(result->mapping_,FILE_MAP_ALL_ACCESS,0,0,regionSize(capacity,replyRingCapacity(capacity))));
             if(!result->region_)return {};
-            initRegion(result->region_,version,capacity,8);
+            initRegion(result->region_,version,capacity,replyRingCapacity(capacity));
             result->creator_=true;
             auto* owner=mailboxOwner(result->region_);
             owner->created=processCreated(GetCurrentProcess());owner->generation=generation;owner->clientId=id;
@@ -71,8 +83,8 @@ public:
         auto result=std::make_unique<ClientMailbox>();
         result->mapping_=OpenFileMappingA(FILE_MAP_ALL_ACCESS,FALSE,mailboxName(channel,generation,id).c_str());
         if(!result->mapping_)return {};
-        result->region_=static_cast<RegionHeader*>(MapViewOfFile(result->mapping_,FILE_MAP_ALL_ACCESS,0,0,regionSize(capacity,8)));
-        if(!result->region_ || checkRegion(result->region_,version) || result->region_->snapshotCapacity!=capacity || result->region_->commandCapacity!=8)return {};
+        result->region_=static_cast<RegionHeader*>(MapViewOfFile(result->mapping_,FILE_MAP_ALL_ACCESS,0,0,regionSize(capacity,replyRingCapacity(capacity))));
+        if(!result->region_ || checkRegion(result->region_,version) || result->region_->snapshotCapacity!=capacity || result->region_->commandCapacity!=replyRingCapacity(capacity))return {};
         auto* owner=mailboxOwner(result->region_);
         if(atomicLoadAcquire(&owner->generation)!=generation || atomicLoadAcquire(&owner->clientId)!=id)return {};
         result->process_=OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,DWORD(atomicLoadAcquire(&owner->pid)));

@@ -158,7 +158,10 @@ public:
     godot::Dictionary poll_session();
     godot::Dictionary poll_management();
     godot::Dictionary poll_management_header();
-    godot::Dictionary management_payload(int64_t epoch, int64_t revision, int64_t sequence) const;
+    godot::Dictionary management_payload(int64_t epoch, int64_t revision, int64_t sequence);
+    // Lets the one management service keep several reads in flight; returns
+    // how many. Replies are then taken in order through management_payload.
+    int64_t set_management_pipelined(bool enabled);
     void update_resident_info();
     void demand_resident_info(int64_t demand);
     void refresh_resident_info();
@@ -399,7 +402,8 @@ private:
     std::shared_ptr<const wm::ResidentInfoSnapshot> residentIconPublication_;
     uint64_t residentIconUse_=0;
     godot::Dictionary pollManagement(bool includePayload);
-    godot::Dictionary managementState(bool includePayload) const;
+    godot::Dictionary managementState(const wm::ManagementState& state, bool includePayload) const;
+    bool managementPipelined_ = false;
     std::unique_ptr<wm::ManagementClient> managementClient_;
     std::unique_ptr<wm::SessionClient> sessionClient_;
 

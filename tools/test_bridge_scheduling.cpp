@@ -26,6 +26,34 @@ TEST_CASE("synchronous write counts preserve read budgets without narrowing or u
 #include <array>
 #include <vector>
 
+TEST_CASE("a safe point serves queued reads together and stops at the first barrier") {
+    using df3d_builder::continueBatch;
+    // Work counts for one update, given what each served request did.
+    struct Served { bool pending=false,mutated=false;uint32_t steps=0; };
+    const auto servedIn=[](const std::vector<Served>& queue,unsigned maximum) {
+        unsigned count=0;uint32_t remaining=2048;bool served=false,pending=false,mutated=false;
+        do {
+            served=count<queue.size();
+            if(served){pending=queue[count].pending;mutated=queue[count].mutated;remaining-=std::min(remaining,queue[count].steps);++count;}
+        } while(continueBatch(count,maximum,served,pending,mutated,remaining,true));
+        return count;
+    };
+    const Served read{},write{false,true,0},slow{true,false,0},costly{false,false,2048};
+    CHECK(servedIn({},16)==0);
+    CHECK(servedIn({read},16)==1);
+    CHECK(servedIn({read,read,read,read,read,read},16)==6);
+    // The former policy, one request per update, is the maximum-1 case.
+    CHECK(servedIn({read,read,read},1)==1);
+    CHECK(servedIn(std::vector<Served>(40,read),16)==16);
+    // Requests behind a mutation wait for DF to run a frame.
+    CHECK(servedIn({read,write,read},16)==2);
+    CHECK(servedIn({write,read},16)==1);
+    // A request spanning updates keeps the queue; a spent budget ends the batch.
+    CHECK(servedIn({read,slow,read},16)==2);
+    CHECK(servedIn({costly,read},16)==1);
+    CHECK_FALSE(continueBatch(1,16,true,false,false,2048,false));
+}
+
 TEST_CASE("glyph cursor advances only after an acknowledged ring publication") {
     namespace gc = df3d_glyph_cursor;
     size_t sent = 3;

@@ -75,6 +75,24 @@ TEST_CASE("client mailbox: concurrent writers, abandoned mutex, per-client repli
     CHECK_MESSAGE(sh::publishSnapshot(serverA->region(),reinterpret_cast<const uint8_t*>(&answerA),sizeof(answerA),1),"answer A");
     for(int i=0;i<100;++i)CHECK_MESSAGE(sh::publishSnapshot(serverB->region(),reinterpret_cast<const uint8_t*>(&answerB),sizeof(answerB),i),"answer B");
     Message answer{};CHECK_MESSAGE((sh::readLatestSnapshot(a->region(),reinterpret_cast<uint8_t*>(&answer),sizeof(answer))==sizeof(answer)&&answer.check==11),"A reply survives B publications");
+    // Replies queue in completion order beside the latest-publication snapshot.
+    CHECK_MESSAGE(a->region()->commandCapacity==sh::replyRingCapacity(capacity),"reply queue capacity");
+    const Message queued[3]={{2,33},{3,44},{4,55}};
+    for(const auto& value:queued)CHECK_MESSAGE(sh::publishReply(serverA->region(),reinterpret_cast<const uint8_t*>(&value),sizeof(value),value.seq,true),"queued reply");
+    const Message progress{5,66};
+    CHECK_MESSAGE(sh::publishReply(serverA->region(),reinterpret_cast<const uint8_t*>(&progress),sizeof(progress),5,false),"snapshot-only progress");
+    for(const auto& value:queued) {
+        Message popped{};
+        CHECK_MESSAGE((sh::popCommand(a->region(),reinterpret_cast<uint8_t*>(&popped),sizeof(popped))==sizeof(popped)&&popped.seq==value.seq&&popped.check==value.check),"queued replies keep order");
+    }
+    CHECK_MESSAGE(sh::popCommand(a->region(),reinterpret_cast<uint8_t*>(&answer),sizeof(answer))==0,"progress is not queued");
+    CHECK_MESSAGE((sh::readLatestSnapshot(a->region(),reinterpret_cast<uint8_t*>(&answer),sizeof(answer))==sizeof(answer)&&answer.check==66),"snapshot holds the latest publication");
+    // A full queue reports the loss; the snapshot still carries the reply.
+    std::vector<uint8_t> large(capacity,7);size_t held=0;
+    while(sh::publishReply(serverA->region(),large.data(),large.size(),100+held,true))++held;
+    CHECK_MESSAGE((held>=8&&held<=16),"queue holds a pipeline window of maximal replies");
+    std::vector<uint8_t> latest(capacity);
+    CHECK_MESSAGE(sh::readLatestSnapshot(a->region(),latest.data(),latest.size())==large.size(),"unqueued reply remains readable");
     const auto closedId=b->id();serverB.reset();b.reset();
     CHECK_MESSAGE(!sh::ClientMailbox::open(name,99,closedId,version,capacity),"disconnected client cannot accept work");
     sh::mailboxOwner(a->region())->created=0;

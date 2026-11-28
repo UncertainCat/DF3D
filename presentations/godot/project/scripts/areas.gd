@@ -354,7 +354,7 @@ func open_stockpile(id: int) -> void:
 	if not play_enabled or id<0:return
 	if panel.visible:close_panel()
 	set_area_kind(0);open_panel()
-	if panel.visible:_open_stockpile_id=id
+	if panel.visible:_open_stockpile_id=id;_expect_area(id,0)
 
 func set_area_kind(value: int) -> void:
 	if value not in [0,1]: return
@@ -366,7 +366,14 @@ func open_zone(id: int) -> void:
 	if not play_enabled or id<0:return
 	if panel.visible:close_panel()
 	set_area_kind(1);open_panel()
-	if panel.visible:_open_zone_id=id
+	if panel.visible:_open_zone_id=id;_expect_area(id,1)
+
+# Opening a known area reads the catalog claim, the area catalog and the area
+# in turn. The last two are already determined: offered as read-ahead they
+# travel together once the claim has answered.
+func _expect_area(id: int,kind: int) -> void:
+	if request_ticket!=0 and action_service!=null and action_service.has_method("read_ahead"):
+		action_service.read_ahead("areas",[{"action":Action.AreaCatalog},{"action":Action.AreaInspect,"id":id,"kind":kind}])
 
 func close_panel() -> void:
 	_open_zone_id=-1

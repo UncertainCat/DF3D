@@ -38,6 +38,11 @@ func _contents_supported() -> bool:return not state.snapshot.get("removing",fals
 func open_target(id: int,season: int=-1) -> void:
 	if not play_enabled or not ui_host.activate(self):return
 	opening=true;contents.close();_open_state(id,season);opening=false;_state_changed()
+	# The contents read follows the header's receipt for this same building;
+	# predicted now, both answer from one safe point.
+	var service=contents.service
+	if service!=null and id>=0 and state.ticket!=0 and service.has_method("read_ahead"):
+		service.read_ahead("production",[contents.read_intent(id)])
 
 func _state_changed() -> void:
 	if not opening and state.building_id>=0 and not state.snapshot.is_empty():

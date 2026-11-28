@@ -39,7 +39,10 @@ func refresh() -> void:
 	if building_id<0 or ticket!=0:return
 	_pending=[];revision=0;phase=Phase.Reading;_read(0)
 func _read(cursor: int) -> void:
-	_send({"action":C.ManagementAction.AreaInspect,"operation":C.AreaOperation.Links,"kind":2,"id":building_id,"cursor":cursor,"expected_list_revision":revision})
+	var intent: Dictionary={"action":C.ManagementAction.AreaInspect,"operation":C.AreaOperation.Links,"kind":2,"id":building_id,"cursor":cursor,"expected_list_revision":revision}
+	_send(intent)
+	# Once the first page has fixed the list, its remaining pages travel together.
+	if ticket!=0 and cursor>0 and revision!=0 and service.has_method("read_ahead_pages"):service.read_ahead_pages("areas",intent,_total,128,"cursor")
 func begin_pick(direction: bool) -> void:
 	if phase!=Phase.Ready:return
 	give=direction;picking=true;phase=Phase.Picking;changed.emit()

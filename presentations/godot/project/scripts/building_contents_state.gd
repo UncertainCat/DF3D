@@ -107,11 +107,16 @@ func set_flag(item_id: int, operation: int, desired: bool) -> void:
 	_send({"action":C.ManagementAction.FarmEdit,"building_id":building_id,"farm_operation":operation,
 		"item_id":item_id,"item_value":int(desired),"expected_revision":snapshot.revision})
 
+# The first read open(id) submits. A sheet opens its contents as soon as its
+# header answers, so its owner may offer this to the service as read-ahead.
+static func read_intent(id: int, cursor: int=0, revision: int=0) -> Dictionary:
+	return {"action":C.ManagementAction.ProductionInspect,"building_id":id,"contents":true,
+		"cursor":cursor,"expected_revision":revision}
+
 func _read(cursor: int, revision: int) -> void:
 	_retire_refresh()
 	_wanted_cursor=cursor;phase=Phase.Reading
-	_send({"action":C.ManagementAction.ProductionInspect,"building_id":building_id,"contents":true,
-		"cursor":cursor,"expected_revision":revision})
+	_send(read_intent(building_id,cursor,revision))
 
 func _send(intent: Dictionary) -> void:
 	var owner:=generation

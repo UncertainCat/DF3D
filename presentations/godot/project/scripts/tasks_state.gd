@@ -64,7 +64,10 @@ func apply(job_id: int,operation: int) -> void:
 		var intent: Dictionary={"action":C.ManagementAction.TasksApply,"job_id":row.job_id,"worker_id":row.worker_id,"building_id":row.building_id,"expected_revision":row.revision,"operation":operation,"expected_state":expected}
 		_clear();phase=Phase.Applying;_submit(intent);return
 func _page() -> void:
-	_submit({"action":C.ManagementAction.TasksRead,"offset":_pending_rows.size(),"limit":32,"expected_list_revision":_revision})
+	var intent: Dictionary={"action":C.ManagementAction.TasksRead,"offset":_pending_rows.size(),"limit":32,"expected_list_revision":_revision}
+	_submit(intent)
+	# Once the first page has fixed the list, its remaining pages travel together.
+	if ticket!=0 and _revision!=0 and service.has_method("read_ahead_pages"):service.read_ahead_pages("tasks",intent,_total,32)
 func _integer(value: Variant,low: int,high: int) -> bool:return typeof(value)==TYPE_INT and value>=low and value<=high
 func _valid_page(value: Dictionary,intent: Dictionary) -> bool:
 	if not _integer(value.get("list_revision"),1,9223372036854775807) or not _integer(value.get("total"),0,1048576) or value.get("offset")!=intent.offset or value.get("job_id")!=-1 or typeof(value.get("rows"))!=TYPE_ARRAY:return false

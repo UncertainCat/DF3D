@@ -50,17 +50,35 @@ TEST_CASE("Stocks pages reject mixed captures and incomplete transfers") {
     REQUIRE(assembly.append(first));CHECK_FALSE(assembly.append(first));CHECK_FALSE(assembly.take());
 }
 
-TEST_CASE("Stocks captures retire on replacement world changes and budget pressure") {
+TEST_CASE("Stocks captures retire when served, on world changes and under budget pressure") {
     Store store;const Identity first{3,7,11},second{3,7,12},other{3,8,1};
     REQUIRE(store.capture(first,{1,2,3}));REQUIRE(store.capture(second,{4}));
     CHECK_FALSE(store.capture(second,{9}));CHECK_FALSE(store.capture(first,{9}));
     REQUIRE(store.read(second,0));CHECK(store.read(second,0)->bytes==std::vector<uint8_t>{4});
-    CHECK_FALSE(store.read(first,0));REQUIRE(store.read(second,0));CHECK(store.retained()==1);
+    // Pipelined requests of one client each keep their capture until served.
+    REQUIRE(store.read(first,0));CHECK(store.read(first,0)->bytes==std::vector<uint8_t>{1,2,3});CHECK(store.retained()==4);
+    store.retire(first);CHECK_FALSE(store.read(first,0));REQUIRE(store.read(second,0));CHECK(store.retained()==1);
+    store.retire(first);CHECK(store.retained()==1);
     REQUIRE(store.capture(other,std::vector<uint8_t>(retainedBytes,42)));
     CHECK_FALSE(store.read(second,0));CHECK(store.retained()==retainedBytes);
     store.world(4);CHECK(store.retained()==0);CHECK_FALSE(store.read(other,0));
     CHECK_FALSE(store.capture({0,8,2},{1}));CHECK_FALSE(store.capture({4,8,2},{}));
     REQUIRE(store.capture({4,8,2},{1}));store.retire(8);CHECK(store.retained()==0);
+}
+
+TEST_CASE("A client retains a bounded window of captures and loses its oldest first") {
+    Store store;
+    for(uint64_t request=1;request<=Store::capturesPerClient+2;++request)
+        REQUIRE(store.capture({3,7,request},{uint8_t(request)}));
+    REQUIRE(store.capture({3,8,1},{99}));
+    CHECK(store.retained()==Store::capturesPerClient+1);
+    CHECK_FALSE(store.read({3,7,1},0));CHECK_FALSE(store.read({3,7,2},0));
+    for(uint64_t request=3;request<=Store::capturesPerClient+2;++request) {
+        REQUIRE(store.read({3,7,request},0));CHECK(store.read({3,7,request},0)->bytes==std::vector<uint8_t>{uint8_t(request)});
+    }
+    // A request never captures twice, nor behind a later request.
+    CHECK_FALSE(store.capture({3,7,4},{1}));CHECK_FALSE(store.capture({3,7,2},{1}));
+    store.retire(7);CHECK(store.retained()==1);REQUIRE(store.read({3,8,1},0));
 }
 
 TEST_CASE("Display continuations carry receipt identity and cannot mutate") {

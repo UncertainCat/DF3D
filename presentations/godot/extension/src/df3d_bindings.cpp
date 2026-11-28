@@ -66,6 +66,7 @@ void Df3dWorld::_bind_methods() {
     ClassDB::bind_method(D_METHOD("poll_session"), &Df3dWorld::poll_session);
     ClassDB::bind_method(D_METHOD("poll_management"), &Df3dWorld::poll_management);
     ClassDB::bind_method(D_METHOD("poll_management_header"), &Df3dWorld::poll_management_header);
+    ClassDB::bind_method(D_METHOD("set_management_pipelined", "enabled"), &Df3dWorld::set_management_pipelined);
     ClassDB::bind_method(D_METHOD("management_payload", "epoch", "revision", "sequence"), &Df3dWorld::management_payload);
     ClassDB::bind_method(D_METHOD("update_resident_info"), &Df3dWorld::update_resident_info);
     ClassDB::bind_method(D_METHOD("demand_resident_info", "demand"), &Df3dWorld::demand_resident_info);

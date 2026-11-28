@@ -326,7 +326,7 @@ func open_target(tile: Vector3i, kind: int, id: int) -> void:
 	if kind==3:
 		var target: Dictionary=world.inspect_entity(kind,id)
 		if uses_building_selection(target):
-			open_tile_selection(tile);return
+			open_tile_selection(tile);_expect_sheet(target,id);return
 	if kind in [0,1,2,3]:
 		# Creatures, loose items and room/zone meshes can cover a supported building.
 		# Let DF's tile selection choose the sheet and alternatives there too.
@@ -335,6 +335,15 @@ func open_target(tile: Vector3i, kind: int, id: int) -> void:
 			if uses_building_selection(target):
 				open_tile_selection(tile);return
 	controller("inspector").open_target(tile,kind,id)
+
+# The player clicked this building, so DF's tile selection most likely resolves
+# to it. Offer its sheet's first reads as read-ahead: they travel with the
+# selection and the sheet is populated from that same safe point. DF's answer
+# still decides what opens; any other resolution just discards these reads.
+func _expect_sheet(target: Dictionary,id: int) -> void:
+	if id<0 or tile_selection==null or tile_selection.navigation.state.ticket==0:return
+	var header=preload("res://scripts/building_header_state.gd") if target.get("complete",false) else preload("res://scripts/pending_building_state.gd")
+	actions.read_ahead("production",[header.read_intent(id),preload("res://scripts/building_contents_state.gd").read_intent(id)])
 
 # Native selection entry. Qualified furniture, doors and unfinished buildings use map picking;
 # remaining map targets retain their separate acceptance gate.

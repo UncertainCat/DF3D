@@ -52,7 +52,10 @@ func apply(building_id: int,action: int) -> void:
 	var intent: Dictionary={"action":C.ManagementAction.PlacesApply,"tab":5,"building_id":building_id,"siege_action":action,"expected_list_revision":_revision}
 	_clear();phase=Phase.Applying;_submit(intent)
 func _page() -> void:
-	_submit({"action":C.ManagementAction.PlacesRead,"tab":tab,"offset":_pending_rows.size(),"limit":32,"expected_list_revision":_revision})
+	var intent: Dictionary={"action":C.ManagementAction.PlacesRead,"tab":tab,"offset":_pending_rows.size(),"limit":32,"expected_list_revision":_revision}
+	_submit(intent)
+	# Once the first page has fixed the list, its remaining pages travel together.
+	if ticket!=0 and _revision!=0 and service.has_method("read_ahead_pages"):service.read_ahead_pages("places",intent,_total,32)
 func _integer(value: Variant,low: int,high: int) -> bool:return typeof(value)==TYPE_INT and value>=low and value<=high
 func _valid_page(value: Dictionary,intent: Dictionary) -> bool:
 	if value.get("tab")!=intent.tab or not _integer(value.get("list_revision"),1,9223372036854775807) or not _integer(value.get("total"),0,1048576) or value.get("offset")!=intent.offset or typeof(value.get("rows"))!=TYPE_ARRAY:return false

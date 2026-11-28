@@ -127,6 +127,8 @@ func _page() -> void:
 		cursor_id=rows[clampi(_resume_cursor,0,rows.size()-1)].unit_id if not rows.is_empty() else -1
 		first=clampi(_resume_first,0,maxi(0,rows.size()-1));phase=Phase.Ready;_loaded();changed.emit())
 	if ticket==0:phase=Phase.Unavailable
+	# Once the first page has fixed the roster, its remaining pages travel together.
+	if ticket!=0 and revision!=0 and service.has_method("read_ahead_pages"):service.read_ahead_pages("justice",intent,_total,32)
 	changed.emit()
 func inspect(id: int) -> void:
 	if phase!=Phase.Ready or ticket!=0 or service==null or not rows.any(func(row):return row.unit_id==id):return

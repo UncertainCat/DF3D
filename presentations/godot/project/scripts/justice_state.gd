@@ -106,9 +106,15 @@ func select_case(id: int) -> void:
 	if selected_id==id and (phase==Phase.DetailReading or not detail.is_empty()):return
 	_retire();selected_id=id;_case_selections[tab]=id;detail={};_pending_detail={};witness_first=0;last_result={};phase=Phase.DetailReading;_case_page()
 func _page() -> void:
-	_submit({"action":C.ManagementAction.JusticeRead,"tab":tab,"offset":_pending.size(),"limit":32,"expected_list_revision":_revision})
+	var intent: Dictionary={"action":C.ManagementAction.JusticeRead,"tab":tab,"offset":_pending.size(),"limit":32,"expected_list_revision":_revision}
+	_submit(intent)
+	# Once the first page has fixed the list, its remaining pages travel together.
+	if ticket!=0 and _revision!=0 and service.has_method("read_ahead_pages"):service.read_ahead_pages("justice",intent,_total,32)
 func _case_page() -> void:
-	_submit({"action":C.ManagementAction.JusticeCaseRead,"tab":tab,"crime_id":selected_id,"offset":_pending_detail.get("witnesses",[]).size(),"limit":32,"expected_list_revision":_revision,"expected_case_revision":_pending_detail.get("revision",0)})
+	var intent: Dictionary={"action":C.ManagementAction.JusticeCaseRead,"tab":tab,"crime_id":selected_id,"offset":_pending_detail.get("witnesses",[]).size(),"limit":32,"expected_list_revision":_revision,"expected_case_revision":_pending_detail.get("revision",0)}
+	_submit(intent)
+	# Later witness pages carry the case revision and total the first page fixed.
+	if ticket!=0 and not _pending_detail.is_empty() and service.has_method("read_ahead_pages"):service.read_ahead_pages("justice",intent,_pending_detail.total,32)
 func _integer(value: Variant,low: int,high: int) -> bool:return typeof(value)==TYPE_INT and value>=low and value<=high
 func _text(value: Variant) -> bool:return typeof(value)==TYPE_STRING and value.to_utf8_buffer().size()<=16384
 func _valid_page(value: Dictionary,intent: Dictionary) -> bool:

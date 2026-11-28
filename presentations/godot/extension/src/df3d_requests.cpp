@@ -98,21 +98,36 @@ int64_t Df3dWorld::load_fortress(const String& id) {
 Dictionary Df3dWorld::poll_management() { return pollManagement(true); }
 Dictionary Df3dWorld::poll_management_header() { return pollManagement(false); }
 
-Dictionary Df3dWorld::management_payload(int64_t epoch, int64_t revision, int64_t sequence) const {
+Dictionary Df3dWorld::management_payload(int64_t epoch, int64_t revision, int64_t sequence) {
     if (!managementClient_ || !managementClient_->transportAlive()) return {};
-    const auto& state = managementClient_->state();
-    if (epoch <= 0 || revision <= 0 || sequence <= 0 ||
+    const auto* done = managementPipelined_ ? managementClient_->completed() : nullptr;
+    const auto& state = done ? *done : managementClient_->state();
+    if (managementPipelined_ && !done) return {};
+    // A lost reply has no producer revision; it is taken by identity alone.
+    if (epoch <= 0 || revision < 0 || sequence <= 0 || (revision == 0 && !state.replyLost) ||
         uint64_t(epoch) != state.worldEpoch || uint64_t(revision) != state.revision ||
         uint64_t(sequence) != state.requestSeq) return {};
     // The main-thread service requests the payload only for the matching terminal
     // receipt. Do not poll again between identity validation and conversion.
-    return managementState(true);
+    Dictionary result = managementState(state, true);
+    // Each retained reply is delivered once, in the order the producer answered.
+    if (done) managementClient_->takeCompleted();
+    return result;
+}
+
+int64_t Df3dWorld::set_management_pipelined(bool enabled) {
+    managementPipelined_ = enabled;
+    if (managementClient_) managementClient_->setPipelined(enabled);
+    return enabled ? int64_t(wm::ManagementClient::kPipelineWindow) : 1;
 }
 
 Dictionary Df3dWorld::pollManagement(bool includePayload) {
     PerfScope profile("management.poll", nullptr, df3d::profiling::detailed());
     Dictionary result; std::string error;
-    if (!managementClient_) managementClient_=wm::ManagementClient::open(error);
+    if (!managementClient_) {
+        managementClient_=wm::ManagementClient::open(error);
+        if (managementClient_) managementClient_->setPipelined(managementPipelined_);
+    }
     if (!managementClient_) {result["transport_alive"]=false;result["status"]=int(wm::ManagementStatus::Rejected);result["message"]=String::utf8(error.c_str());return result;}
     { PerfScope profile("management.transport_poll", nullptr, df3d::profiling::detailed()); managementClient_->poll(); }
     if (!managementClient_->transportAlive()) {
@@ -124,13 +139,18 @@ Dictionary Df3dWorld::pollManagement(bool includePayload) {
         managementClient_.reset();
         return result;
     }
-    return managementState(includePayload);
+    // A pipelined owner sees its oldest untaken reply first; with none waiting,
+    // the header carries only the connection's current identity and status.
+    const auto* done = managementPipelined_ ? managementClient_->completed() : nullptr;
+    Dictionary state = managementState(done ? *done : managementClient_->state(), includePayload && !managementPipelined_);
+    if (done) state["retained"]=true;
+    return state;
 }
 
-Dictionary Df3dWorld::managementState(bool includePayload) const {
+Dictionary Df3dWorld::managementState(const wm::ManagementState& s, bool includePayload) const {
     Dictionary result;
-    const auto& s=managementClient_->state();
     result["transport_alive"]=true;
+    if (s.replyLost) result["lost"]=true;
     result["revision"]=int64_t(s.revision);result["world_epoch"]=int64_t(s.worldEpoch);
     result["request_seq"]=int64_t(s.requestSeq);result["action"]=int(s.action);result["status"]=int(s.status);
     result["message"]=String::utf8(s.message.c_str());result["error"]=String::utf8(managementClient_->lastError().c_str());

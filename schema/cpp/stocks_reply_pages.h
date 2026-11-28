@@ -1,7 +1,6 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
-#include <map>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -30,43 +29,61 @@ inline bool valid(const Page& page) {
         page.bytes.size()==std::min(pageBytes,page.total-page.offset);
 }
 
-// One capture per client; oldest captures are evicted under the global byte
-// budget. A missing capture is a failed read, never permission to run it again.
+// A client may keep a window of requests in flight, so each client retains up
+// to capturesPerClient captures, keyed by request; its oldest is evicted beyond
+// that, and the oldest overall under the global byte budget. A capture is
+// retired once its last page is served. A missing capture is a failed read,
+// never permission to run it again.
 class Store {
     struct Entry { Identity identity;uint64_t age;std::vector<uint8_t> bytes;Family family; };
-    std::map<uint64_t,Entry> entries_;
+    std::vector<Entry> entries_;
     size_t bytes_=0;
     uint64_t epoch_=0, age_=0;
-    void erase(std::map<uint64_t,Entry>::iterator it) {
-        bytes_-=it->second.bytes.size();entries_.erase(it);
+    void erase(std::vector<Entry>::iterator it) {
+        bytes_-=it->bytes.size();entries_.erase(it);
+    }
+    template<class Match> bool eraseOldest(Match match) {
+        auto oldest=entries_.end();
+        for(auto it=entries_.begin();it!=entries_.end();++it)
+            if(match(*it) && (oldest==entries_.end() || it->age<oldest->age))oldest=it;
+        if(oldest==entries_.end())return false;
+        erase(oldest);return true;
     }
 public:
+    static constexpr size_t capturesPerClient=8;
     void clear() { entries_.clear();bytes_=0;epoch_=0;age_=0; }
     void world(uint64_t epoch) { if(epoch_!=epoch){clear();epoch_=epoch;} }
     void retire(uint64_t client) {
-        const auto it=entries_.find(client);if(it!=entries_.end())erase(it);
+        while(eraseOldest([&](const Entry& e){return e.identity.client==client;})) {}
+    }
+    void retire(Identity identity) {
+        eraseOldest([&](const Entry& e){return e.identity==identity;});
     }
     bool capture(Identity identity,std::vector<uint8_t> bytes,Family family=Family::Stocks) {
         if(!identity.valid() || bytes.empty() || bytes.size()>retainedBytes)return false;
         world(identity.epoch);
-        const auto previous=entries_.find(identity.client);
-        if(previous!=entries_.end() && previous->second.identity.request>=identity.request)return false;
-        retire(identity.client);
-        while(bytes_+bytes.size()>retainedBytes) {
-            auto oldest=std::min_element(entries_.begin(),entries_.end(),
-                [](const auto& a,const auto& b){return a.second.age<b.second.age;});
-            erase(oldest);
+        size_t held=0;
+        for(const auto& e:entries_)if(e.identity.client==identity.client) {
+            // Requests are captured in sequence order; none is captured twice.
+            if(e.identity.request>=identity.request)return false;
+            ++held;
         }
-        bytes_+=bytes.size();entries_.emplace(identity.client,Entry{identity,++age_,std::move(bytes),family});
+        const auto sameClient=[&](const Entry& e){return e.identity.client==identity.client;};
+        for(;held>=capturesPerClient;--held)eraseOldest(sameClient);
+        while(bytes_+bytes.size()>retainedBytes)eraseOldest([](const Entry&){return true;});
+        bytes_+=bytes.size();entries_.push_back(Entry{identity,++age_,std::move(bytes),family});
         return true;
     }
     std::optional<Page> read(Identity identity,uint32_t offset,Family family=Family::Stocks) const {
-        const auto it=entries_.find(identity.client);
-        if(it==entries_.end() || !(it->second.identity==identity) || it->second.family!=family)return std::nullopt;
-        const auto& bytes=it->second.bytes;
-        if(offset>=bytes.size() || offset%pageBytes)return std::nullopt;
-        const auto end=std::min(bytes.size(),size_t(offset)+pageBytes);
-        return Page{identity,uint32_t(bytes.size()),offset,{bytes.begin()+offset,bytes.begin()+end}};
+        for(const auto& e:entries_) {
+            if(!(e.identity==identity))continue;
+            if(e.family!=family)return std::nullopt;
+            const auto& bytes=e.bytes;
+            if(offset>=bytes.size() || offset%pageBytes)return std::nullopt;
+            const auto end=std::min(bytes.size(),size_t(offset)+pageBytes);
+            return Page{identity,uint32_t(bytes.size()),offset,{bytes.begin()+offset,bytes.begin()+end}};
+        }
+        return std::nullopt;
     }
     size_t retained() const { return bytes_; }
 };

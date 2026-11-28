@@ -1314,11 +1314,16 @@ struct ManagementState {
   std::optional<JobSettingsEditState> jobSettingsEdit;
   ConstructionState construction;
   std::optional<WorldHover> worldHover;
+  // Client-side only: the producer answered a later request without answering
+  // this one. Its outcome is unknown and must not be replayed.
+  bool replyLost = false;
 };
 // Independent per-connection replies; reconnect first refreshes a read-only catalog.
-// No request is replayed after process/world change. One pending request per client.
+// No request is replayed after process/world change. One pending request per
+// client by default; pipelining keeps up to kPipelineWindow in flight.
 class ManagementClient {
  public:
+  static constexpr size_t kPipelineWindow = 8;
   static std::unique_ptr<ManagementClient> open(std::string& error, const std::string& name = {});
   ~ManagementClient();
   bool poll();
@@ -1328,6 +1333,13 @@ class ManagementClient {
   uint64_t send(const ManagementRequest& request);
   const ManagementState& state() const { return state_; }
   const std::string& lastError() const { return error_; }
+  // Pipelined use. The producer serves one client's requests in send order, so
+  // terminal replies are retained here in that order until taken. state() then
+  // carries only the latest reply's identity and status, not its payload.
+  void setPipelined(bool enabled);
+  size_t inFlight() const;
+  const ManagementState* completed() const;
+  void takeCompleted();
 
  private:
   ManagementClient();
@@ -1335,7 +1347,7 @@ class ManagementClient {
   std::unique_ptr<Impl> impl_;
   ManagementState state_;
   std::string error_;
-  uint64_t clientId_ = 0, seq_ = 0, pending_ = 0;
+  uint64_t clientId_ = 0, seq_ = 0;
   bool catalogReady_ = false;
 };
 }  // namespace wm

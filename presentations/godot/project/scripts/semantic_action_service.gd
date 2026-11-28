@@ -2,7 +2,12 @@ extends Node
 const Contract = preload("res://scripts/management_contract.gd")
 const Action = Contract.ManagementAction
 const Status = Contract.ManagementStatus
-# Single owner of the serialized semantic management channel. Views own only tickets.
+# Single owner of the ordered semantic management channel. Views own only tickets.
+# Requests reach DF in submission order. Consecutive reads share one safe point
+# when the transport supports it, so a window's independent reads cost one
+# round trip together. A mutation or catalog claim always travels alone: every
+# earlier reply has been observed before it is sent, and nothing follows it
+# until its own receipt.
 signal session_changed
 signal completed(ticket: int, result: Dictionary)
 var world
@@ -14,7 +19,14 @@ var _queue: Array[int] = []
 var _requests: Dictionary = {}
 var _results: Dictionary = {}
 var _outcomes: Dictionary = {}
+# Sent tickets awaiting receipts, oldest first; _active is the oldest.
+var _flight: Array[int] = []
+var _window := 1
 var _active := 0
+# Read-ahead tickets whose reply arrived before anyone asked for it. They are
+# kept only until the end of the poll that received them.
+var _held: Array[int] = []
+var _ready: Array[int] = []
 var _epoch := 0
 var _generation := -1
 var _invalidating := false
@@ -30,16 +42,65 @@ func configure(source, bootstrap := false) -> void:
 	_bootstrap = bootstrap; _needs_claim = bootstrap; _claim_delay = 0.0
 	world = source
 	_split_payload = world.has_method("poll_management_header") and world.has_method("management_payload")
+	_window = maxi(1, int(world.set_management_pipelined(true))) if _split_payload and world.has_method("set_management_pipelined") else 1
 	world.reconnect_management()
 
 func submit(domain: String, request: Dictionary, observer: Callable) -> int:
 	if _invalidating or _transport_lost: return 0
+	for candidate in _requests:
+		var ahead: Dictionary = _requests[candidate]
+		if ahead.get("ahead", false) and not ahead.unknown and ahead.domain == domain and ahead.request == request:
+			# The predicted read is already queued, sent or answered: this
+			# submission takes it over instead of asking DF again.
+			ahead.ahead = false; ahead.observer = observer
+			if _held.has(candidate):
+				_held.erase(candidate); _ready.append(candidate)
+			return candidate
 	var ticket := _next_ticket
 	_next_ticket += 1
 	_requests[ticket] = {"domain": domain, "request": request.duplicate(true),
 		"observer": observer, "detached": false, "sequence": 0, "elapsed": 0.0, "unknown": false}
 	_queue.append(ticket)
 	return ticket
+
+# Predicts the reads that will follow the request just submitted, typically
+# the remaining pages of a list whose total is now known. They travel in the
+# same window, and a later submit() of an identical request takes over the
+# predicted ticket, so a paged list costs one round trip per window instead of
+# one per page. Predictions are reads only and purely an optimization: a reply
+# nobody asks for by the end of the poll that received it is discarded, and a
+# wrong prediction just leaves the caller's own request to run as usual.
+func read_ahead(domain: String, requests: Array) -> void:
+	if _invalidating or _transport_lost or _window <= 1: return
+	var outstanding := 0
+	for ticket in _requests:
+		if _requests[ticket].get("ahead", false): outstanding += 1
+	for request in requests:
+		if outstanding >= _window - 1: return
+		var action = request.get("action", -1) if typeof(request) == TYPE_DICTIONARY else -1
+		if typeof(action) != TYPE_INT or _solitary(action) or Contract.domain_of(action) != domain: return
+		var known := false
+		for ticket in _requests:
+			if _requests[ticket].domain == domain and _requests[ticket].request == request: known = true; break
+		if known: continue
+		var ticket := _next_ticket
+		_next_ticket += 1
+		_requests[ticket] = {"domain": domain, "request": request.duplicate(true), "observer": Callable(),
+			"detached": false, "sequence": 0, "elapsed": 0.0, "unknown": false, "ahead": true}
+		_queue.append(ticket)
+		outstanding += 1
+
+# The usual prediction: `intent` is one page of a list of `total` rows that is
+# read `step` rows at a time through `field`. Predicts the pages after it.
+func read_ahead_pages(domain: String, intent: Dictionary, total: int, step: int, field: String = "offset") -> void:
+	if _window <= 1 or step <= 0 or typeof(intent.get(field)) != TYPE_INT: return
+	var rest: Array = []
+	for next in range(int(intent[field]) + step, total, step):
+		if rest.size() >= _window - 1: break
+		var later := intent.duplicate(true)
+		later[field] = next
+		rest.append(later)
+	read_ahead(domain, rest)
 
 func detach(ticket: int) -> void:
 	if _requests.has(ticket):
@@ -95,6 +156,8 @@ func _process(delta: float) -> void:
 	poll(delta)
 
 func _publish(ticket: int, state: Dictionary) -> void:
+	# A predicted read nobody took over has no owner to tell and leaves no result.
+	if _requests[ticket].get("ahead", false): return
 	_results[ticket] = state.duplicate(true)
 	var item: Dictionary = _requests[ticket]
 	# An unknown outcome consumes the one-shot observer; late resolution is detached.
@@ -132,8 +195,13 @@ func _invalidate(message: String = "The world changed before this action was con
 	session_changed.emit()
 	var invalidated := _requests.keys()
 	_queue.clear()
+	_flight.clear()
+	_held.clear()
+	_ready.clear()
 	_active = 0
 	for ticket in invalidated:
+		if _requests[ticket].get("ahead", false):
+			_requests.erase(ticket); continue
 		_publish(ticket, {"status": Status.Rejected, "outcome": "unknown" if int(_requests[ticket].sequence) > 0 else "not_sent",
 			"message": message})
 		_requests.erase(ticket)
@@ -168,43 +236,30 @@ func poll(delta: float = 0.0) -> void:
 		# Reconcile model identity first: a new generation must not invalidate
 		# the replacement connection's fresh read-only claim.
 		if not _bootstrap: submit("construction", {"action": Action.Catalog}, Callable())
-	if _active != 0:
-		var ticket := _active
-		var item: Dictionary = _requests[ticket]
-		item.elapsed += maxf(0.0, delta)
-		var terminal := int(state.get("status", Status.Idle)) in [Status.Ok, Status.Rejected]
-		if terminal and int(state.get("request_seq", 0)) == int(item.sequence):
-			if _split_payload:
-				state = world.management_payload(epoch,int(state.get("revision",0)),int(item.sequence))
-				if state.is_empty(): return # Identity changed; retain the ticket and drain.
-			_active = 0
-			if (int(state.get("area",{}).get("location_entry_outcome",0)) == Contract.LocationEntryOutcome.Unknown
-				or int(state.get("area",{}).get("location_edit_outcome",0)) == Contract.LocationEditOutcome.Unknown
-				or int(state.get("production",{}).get("farm_edit_outcome",0)) == Contract.FarmEditOutcome.Unknown
-				or int(state.get("production",{}).get("cage",{}).get("outcome",0)) == Contract.FarmEditOutcome.Unknown
-				or int(state.get("production",{}).get("independent_item",{}).get("outcome",0)) == Contract.FarmEditOutcome.Unknown
-				or int(state.get("production",{}).get("building_header",{}).get("outcome",0)) == Contract.FarmEditOutcome.Unknown
-				or int(state.get("production",{}).get("door_controls",{}).get("outcome",0)) == Contract.FarmEditOutcome.Unknown
-				or int(state.get("production",{}).get("pending_building",{}).get("outcome",0)) == Contract.FarmEditOutcome.Unknown
-				or int(state.get("production",{}).get("workshop_orders",{}).get("outcome",0)) == Contract.FarmEditOutcome.Unknown
-				or int(state.get("production",{}).get("workshop_workers",{}).get("outcome",0)) == Contract.FarmEditOutcome.Unknown
-				or int(state.get("job_settings_edit",{}).get("outcome",-1)) == Contract.JobSettingsEditOutcome.Unknown
-				or int(state.get("creature_expel",{}).get("outcome",-1)) == Contract.CreatureExpelOutcome.Unknown
-				or int(state.get("nobles",{}).get("outcome",-1)) == Contract.NoblesOutcome.Unknown
-				or int(state.get("justice",{}).get("outcome",-1)) == Contract.JusticeOutcome.Unknown
-				or int(state.get("depot_commit",{}).get("outcome",-1)) == Contract.DepotGoodsCommitOutcome.Unknown
-				or int(state.get("trade_session",{}).get("outcome",-1)) == Contract.TradeSessionOutcome.Unknown
-				or int(state.get("construction",{}).get("outcome",0)) == Contract.ConstructionOutcome.Unknown):
-				state["outcome"] = "unknown"
-			elif int(state.get("construction",{}).get("outcome",0)) == Contract.ConstructionOutcome.Partial:
-				state["outcome"] = "partial"
-			_publish(ticket, state)
-			_requests.erase(ticket)
-		elif not item.unknown and (float(item.elapsed) >= timeout_seconds or (int(state.get("revision", 0)) == 0 and int(state.get("status", Status.Idle)) == Status.Rejected)):
+	for sent in _flight:
+		var waiting: Dictionary = _requests[sent]
+		waiting.elapsed += maxf(0.0, delta)
+	# Receipts arrive in send order. A pipelined transport hands over one
+	# retained reply per header, so drain every reply that is already here.
+	for _reply in maxi(1, _flight.size()) + _window:
+		if not _receive(state, epoch): break
+		_settle_ready()
+		if _window <= 1: break
+		state = world.poll_management_header()
+		if not bool(state.get("transport_alive", true)) or int(state.get("world_epoch", 0)) != epoch: break
+	_settle_ready()
+	for unclaimed in _held: _requests.erase(unclaimed)
+	_held.clear()
+	if not bool(state.get("transport_alive", true)) or int(state.get("world_epoch", 0)) != epoch: return
+	for sent in _flight:
+		var item: Dictionary = _requests[sent]
+		var stalled: bool = sent == _flight[0] and int(state.get("revision", 0)) == 0 and int(state.get("status", Status.Idle)) == Status.Rejected
+		if not item.unknown and (float(item.elapsed) >= timeout_seconds or stalled):
 			item.unknown = true
-			_publish(ticket, {"status": Status.Rejected, "outcome": "unknown", "message": "The result is unknown; it will not be retried automatically"})
+			if item.get("ahead", false): continue
+			_publish(sent, {"status": Status.Rejected, "outcome": "unknown", "message": "The result is unknown; it will not be retried automatically"})
 			# Keep draining this sequence: releasing a timed-out mutation could overwrite its receipt.
-	if _active == 0 and _needs_claim:
+	if _flight.is_empty() and _needs_claim:
 		_claim_delay = maxf(0.0, _claim_delay - maxf(0.0, delta))
 		if _claim_delay > 0.0 or epoch <= 0 or not world.is_live(): return
 		# The native client requires its own Catalog receipt before any other
@@ -215,24 +270,100 @@ func poll(delta: float = 0.0) -> void:
 		if claim == 0: return
 		_needs_claim = false
 		_queue.erase(claim); _queue.push_front(claim)
-	if _active != 0 or _queue.is_empty(): return
-	var ticket: int = _queue.pop_front()
+	elif _needs_claim: return
+	while not _queue.is_empty() and _flight.size() < _window:
+		var ticket: int = _queue[0]
+		var item: Dictionary = _requests[ticket]
+		var raw_action = item.request.get("action", -1)
+		var action := int(raw_action) if typeof(raw_action) == TYPE_INT else -1
+		if not _flight.is_empty() and (_solitary(action) or _solitary(int(_requests[_flight[-1]].request.get("action", -1)))): break
+		_queue.pop_front()
+		var action_domain := Contract.domain_of(action)
+		if not Contract.is_runtime(action) or (action != Action.Catalog and (action_domain.is_empty() or action_domain != item.domain)):
+			_publish(ticket, {"status":Status.Rejected,"outcome":"not_sent","message":"Management action does not match a runtime domain"})
+			_requests.erase(ticket)
+			continue
+		if not world.is_live():
+			_publish(ticket, {"status": Status.Rejected, "outcome": "not_sent", "message": "Requires a live fortress"})
+			_requests.erase(ticket)
+			continue
+		var sequence := int(world.management_request(item.domain, item.request))
+		if sequence == 0:
+			_publish(ticket, {"status": Status.Rejected, "outcome": "not_sent", "message": world.last_error()})
+			_requests.erase(ticket)
+		else:
+			item.sequence = sequence
+			_flight.append(ticket)
+			_active = _flight[0]
+
+# Reads may share a safe point. Anything that changes DF, and the catalog
+# claim every other request depends on, is sent only once all earlier
+# receipts were observed and holds later requests until its own arrives.
+func _solitary(action: int) -> bool:
+	return action == Action.Catalog or not Contract.is_runtime(action) or Contract.is_mutation(action)
+
+# Publishes the oldest sent ticket when `state` is its terminal receipt.
+func _receive(state: Dictionary, epoch: int) -> bool:
+	if int(state.get("status", Status.Idle)) not in [Status.Ok, Status.Rejected]: return false
+	var sequence := int(state.get("request_seq", 0))
+	var expected := 0 if _flight.is_empty() else int(_requests[_flight[0]].sequence)
+	if sequence != expected:
+		# A retained reply to a request this service no longer owns, such as
+		# one invalidated before its receipt, must not hold back later ones.
+		if not state.get("retained", false) or (expected != 0 and sequence > expected): return false
+		return not world.management_payload(epoch, int(state.get("revision", 0)), sequence).is_empty()
+	var ticket: int = _flight[0]
 	var item: Dictionary = _requests[ticket]
-	var raw_action = item.request.get("action", -1)
-	var action := int(raw_action) if typeof(raw_action) == TYPE_INT else -1
-	var action_domain := Contract.domain_of(action)
-	if not Contract.is_runtime(action) or (action != Action.Catalog and (action_domain.is_empty() or action_domain != item.domain)):
-		_publish(ticket, {"status":Status.Rejected,"outcome":"not_sent","message":"Management action does not match a runtime domain"})
+	if _split_payload:
+		state = world.management_payload(epoch,int(state.get("revision",0)),int(item.sequence))
+		if state.is_empty(): return false # Identity changed; retain the ticket and drain.
+	_flight.pop_front()
+	_active = 0 if _flight.is_empty() else _flight[0]
+	if state.get("lost", false):
+		# The producer answered a later request instead. Never a definite rejection.
+		if not item.unknown and not item.get("ahead", false):
+			_publish(ticket, {"status": Status.Rejected, "outcome": "unknown", "message": "The result is unknown; it will not be retried automatically"})
 		_requests.erase(ticket)
-		return
-	if not world.is_live():
-		_publish(ticket, {"status": Status.Rejected, "outcome": "not_sent", "message": "Requires a live fortress"})
-		_requests.erase(ticket)
-		return
-	var sequence := int(world.management_request(item.domain, item.request))
-	if sequence == 0:
-		_publish(ticket, {"status": Status.Rejected, "outcome": "not_sent", "message": world.last_error()})
-		_requests.erase(ticket)
-	else:
-		item.sequence = sequence
-		_active = ticket
+		return true
+	if item.get("ahead", false):
+		# Nobody has asked for this predicted read yet; an observer running
+		# later in this same poll still may.
+		if item.unknown or int(state.get("status", Status.Rejected)) != Status.Ok: _requests.erase(ticket)
+		else:
+			item.reply = state; _held.append(ticket)
+		return true
+	_settle(ticket, state)
+	return true
+
+# Delivers predicted reads that were answered before their submission.
+func _settle_ready() -> void:
+	while not _ready.is_empty():
+		var ticket: int = _ready.pop_front()
+		if not _requests.has(ticket): continue
+		var state: Dictionary = _requests[ticket].reply
+		_requests[ticket].erase("reply")
+		_settle(ticket, state)
+
+func _settle(ticket: int, state: Dictionary) -> void:
+	if (int(state.get("area",{}).get("location_entry_outcome",0)) == Contract.LocationEntryOutcome.Unknown
+		or int(state.get("area",{}).get("location_edit_outcome",0)) == Contract.LocationEditOutcome.Unknown
+		or int(state.get("production",{}).get("farm_edit_outcome",0)) == Contract.FarmEditOutcome.Unknown
+		or int(state.get("production",{}).get("cage",{}).get("outcome",0)) == Contract.FarmEditOutcome.Unknown
+		or int(state.get("production",{}).get("independent_item",{}).get("outcome",0)) == Contract.FarmEditOutcome.Unknown
+		or int(state.get("production",{}).get("building_header",{}).get("outcome",0)) == Contract.FarmEditOutcome.Unknown
+		or int(state.get("production",{}).get("door_controls",{}).get("outcome",0)) == Contract.FarmEditOutcome.Unknown
+		or int(state.get("production",{}).get("pending_building",{}).get("outcome",0)) == Contract.FarmEditOutcome.Unknown
+		or int(state.get("production",{}).get("workshop_orders",{}).get("outcome",0)) == Contract.FarmEditOutcome.Unknown
+		or int(state.get("production",{}).get("workshop_workers",{}).get("outcome",0)) == Contract.FarmEditOutcome.Unknown
+		or int(state.get("job_settings_edit",{}).get("outcome",-1)) == Contract.JobSettingsEditOutcome.Unknown
+		or int(state.get("creature_expel",{}).get("outcome",-1)) == Contract.CreatureExpelOutcome.Unknown
+		or int(state.get("nobles",{}).get("outcome",-1)) == Contract.NoblesOutcome.Unknown
+		or int(state.get("justice",{}).get("outcome",-1)) == Contract.JusticeOutcome.Unknown
+		or int(state.get("depot_commit",{}).get("outcome",-1)) == Contract.DepotGoodsCommitOutcome.Unknown
+		or int(state.get("trade_session",{}).get("outcome",-1)) == Contract.TradeSessionOutcome.Unknown
+		or int(state.get("construction",{}).get("outcome",0)) == Contract.ConstructionOutcome.Unknown):
+		state["outcome"] = "unknown"
+	elif int(state.get("construction",{}).get("outcome",0)) == Contract.ConstructionOutcome.Partial:
+		state["outcome"] = "partial"
+	_publish(ticket, state)
+	_requests.erase(ticket)

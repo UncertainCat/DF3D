@@ -41,7 +41,10 @@ func refresh() -> void:
 	if building_id<0 or ticket!=0:return
 	_clear();phase=Phase.Reading;_read(0)
 func _read(cursor: int) -> void:
-	_send({"action":C.ManagementAction.ProductionInspect,"workshop_workers":true,"building_id":building_id,"cursor":cursor,"worker_list_revision":revision})
+	var intent: Dictionary={"action":C.ManagementAction.ProductionInspect,"workshop_workers":true,"building_id":building_id,"cursor":cursor,"worker_list_revision":revision}
+	_send(intent)
+	# Once the first page has fixed the list, its remaining pages travel together.
+	if ticket!=0 and cursor>0 and revision!=0 and service.has_method("read_ahead_pages"):service.read_ahead_pages("production",intent,_total,128,"cursor")
 func select_worker(id: int) -> void:
 	if phase!=Phase.Ready or ticket!=0:return
 	var found:=false

@@ -72,4 +72,6 @@ func _page() -> void:
 		if not _links_valid():_fail(result);return
 		graph=_pending;_pending={};phase=Phase.Ready;changed.emit())
 	if ticket==0:phase=Phase.Unavailable
+	# The first page fixes the revision and every kind's count, so each kind's remaining pages travel together.
+	if ticket!=0 and revision!=0 and service.has_method("read_ahead_pages"):service.read_ahead_pages("justice",intent,_counts[_kind-1],32)
 	changed.emit()

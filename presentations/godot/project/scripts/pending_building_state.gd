@@ -31,7 +31,10 @@ func open(id: int) -> void:
 	if id<0 or id>2147483647:_fail(Phase.Rejected);return
 	if service==null:_fail(Phase.Unavailable);return
 	building_id=id;phase=Phase.Reading
-	_send({"action":C.ManagementAction.ProductionInspect,"pending_building":true,"building_id":id})
+	_send(read_intent(id))
+# The read open(id) submits; see building_header_state.read_intent.
+static func read_intent(id: int) -> Dictionary:
+	return {"action":C.ManagementAction.ProductionInspect,"pending_building":true,"building_id":id}
 func edit(operation: Operation) -> void:
 	if phase!=Phase.Ready or ticket!=0 or snapshot.is_empty() or operation not in [Operation.Resume,Operation.Suspend,Operation.Cancel,Operation.CancelRemoval]:return
 	if snapshot.removing!=(operation==Operation.CancelRemoval):return

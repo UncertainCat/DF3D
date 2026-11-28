@@ -148,6 +148,8 @@ func _page() -> void:
 		if _pending.size()<_total:_page();return
 		rows=_pending;_pending=[];_seen={};phase=Phase.Ready;last_result={};first=mini(first,maxi(0,rows.size()-1));changed.emit())
 	if ticket==0:_clear();phase=Phase.Unavailable
+	# A re-read keeps the list revision but relearns its total from its own first page.
+	if ticket!=0 and not _pending.is_empty() and service.has_method("read_ahead_pages"):service.read_ahead_pages("nobles",intent,_total,32)
 	changed.emit()
 
 func office(row: Dictionary) -> Dictionary:
@@ -221,6 +223,8 @@ func _candidate_page() -> void:
 		if _candidate_pending.size()<_candidate_total:_candidate_page();return
 		candidates=_candidate_pending;_candidate_pending=[];_candidate_seen={};phase=Phase.CandidatesReady;changed.emit())
 	if ticket==0:_candidate_reject({})
+	# Later candidate pages carry the revision the first page fixed.
+	if ticket!=0 and _candidate_revision!=0 and service.has_method("read_ahead_pages"):service.read_ahead_pages("nobles",intent,_candidate_total,32)
 	changed.emit()
 
 # User dismissal applies the accumulated native draft. close() is reserved for

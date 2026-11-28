@@ -104,6 +104,8 @@ func _read(cursor: int) -> void:
 		changed.emit())
 	if ticket==0:_fail(Phase.Unavailable)
 	else:changed.emit()
+	# Once the first page has fixed the option and total, its remaining pages travel together.
+	if ticket!=0 and cursor>0 and not receipt.is_empty() and service.has_method("read_ahead_pages"):service.read_ahead_pages("job_settings",intent,int(receipt.get("total",0)),64,"cursor")
 func seek(value: int) -> void:
 	if phase!=Phase.Ready:return
 	_cancel_preview()

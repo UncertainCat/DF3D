@@ -87,6 +87,15 @@ public:
   size_t readReply(uint8_t* bytes, size_t capacity) const {
     return df3d::shm::readLatestSnapshot(reply_->region(), bytes, capacity);
   }
+  // Next queued reply in producer order: 0 when none, SIZE_MAX when the queue
+  // is corrupt. Only this client consumes its mailbox.
+  size_t popReply(uint8_t* bytes, size_t capacity) {
+    return df3d::shm::popCommand(reply_->region(), bytes, capacity);
+  }
+  void discardReplies() {
+    auto* region = reply_->region();
+    df3d::shm::atomicStoreRelease(&region->cmdTail, df3d::shm::atomicLoadAcquire(&region->cmdHead));
+  }
   bool push(const uint8_t* bytes, size_t size) {
     return alive() && writer_.push(region_, bytes, size);
   }

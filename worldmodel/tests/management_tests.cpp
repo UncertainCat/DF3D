@@ -251,6 +251,18 @@ struct ManagementPublisher {
 std::unique_ptr<wm::ManagementClient> openClient(ManagementPublisher& p) {
   std::string error;auto c=wm::ManagementClient::open(error,p.name);REQUIRE(c);REQUIRE(c->poll());return c;
 }
+// Publishes to the client's mailbox as the plugin does: terminal replies are
+// queued in completion order, progress reaches only the snapshot.
+void publishReply(ManagementPublisher& p,uint64_t revision,uint64_t client,uint64_t seq,
+                  mm::ManagementAction action=mm::ManagementAction::Preview,
+                  mm::ManagementStatus status=mm::ManagementStatus::Ok,bool queued=true) {
+  flatbuffers::FlatBufferBuilder b;
+  auto s=mm::CreateManagementState(b,mm::kManagementVersion,revision,7,client,seq,action,status,b.CreateString("test result"));b.Finish(s);
+  REQUIRE_FALSE(mm::validateManagementState(*flatbuffers::GetRoot<mm::ManagementState>(b.GetBufferPointer())).has_value());
+  auto reply=shm::ClientMailbox::open(p.name,1,client,mm::kManagementVersion,mm::kManagementCapacity);REQUIRE(reply);
+  REQUIRE(shm::publishReply(reply->region(),b.GetBufferPointer(),b.GetSize(),revision,queued));
+  REQUIRE(shm::publishSnapshot(p.region,b.GetBufferPointer(),b.GetSize(),0));
+}
 struct Claim { uint64_t seq; uint64_t id; };
 Claim claim(ManagementPublisher& p,wm::ManagementClient& c) {
   const auto seq=c.send({});REQUIRE(seq>0);const auto id=p.pop()->client_id();p.publish(2,id,seq);REQUIRE(c.poll());return {seq,id};
@@ -2054,6 +2066,100 @@ TEST_CASE("Display large receipts assemble once and interrupted edits remain unk
       }
     }
   }
+}
+TEST_CASE("pipelined reads share one poll and keep every reply in send order") {
+  ManagementPublisher p;p.publish(1);auto c=openClient(p);const auto owner=claim(p,*c);
+  c->setPipelined(true);
+  wm::ManagementRequest read;read.action=wm::ManagementAction::Preview;read.definition="Chair";
+  std::vector<uint64_t> sent;
+  for(size_t i=0;i<wm::ManagementClient::kPipelineWindow;++i){sent.push_back(c->send(read));REQUIRE(sent.back()>owner.seq);p.pop();}
+  CHECK(c->inFlight()==wm::ManagementClient::kPipelineWindow);
+  CHECK(c->send(read)==0);CHECK(c->lastError()=="Wait for the current management request");
+  CHECK(shm::popCommand(p.region,p.bytes.data(),p.bytes.size())==0);
+  CHECK_FALSE(c->completed());
+  // One safe point answers the whole window before the client polls again.
+  for(size_t i=0;i<sent.size();++i)publishReply(p,10+i,owner.id,sent[i]);
+  REQUIRE(c->poll());
+  for(const auto seq:sent) {
+    REQUIRE(c->completed());CHECK(c->completed()->requestSeq==seq);
+    CHECK(c->completed()->status==wm::ManagementStatus::Ok);CHECK_FALSE(c->completed()->replyLost);
+    c->takeCompleted();
+  }
+  CHECK_FALSE(c->completed());CHECK(c->inFlight()==0);
+  // The snapshot repeats the last queued reply; it is not a second receipt.
+  CHECK_FALSE(c->poll());CHECK_FALSE(c->completed());
+  CHECK(c->send(read)>sent.back());
+}
+TEST_CASE("a pipelined request the producer skipped resolves as lost, never as a rejection") {
+  ManagementPublisher p;p.publish(1);auto c=openClient(p);const auto owner=claim(p,*c);
+  c->setPipelined(true);
+  wm::ManagementRequest read;read.action=wm::ManagementAction::Preview;read.definition="Chair";
+  uint64_t sent[3];
+  for(auto& seq:sent){seq=c->send(read);REQUIRE(seq);p.pop();}
+  publishReply(p,10,owner.id,sent[0]);publishReply(p,11,owner.id,sent[2]);
+  REQUIRE(c->poll());
+  REQUIRE(c->completed());CHECK(c->completed()->requestSeq==sent[0]);CHECK_FALSE(c->completed()->replyLost);c->takeCompleted();
+  REQUIRE(c->completed());CHECK(c->completed()->requestSeq==sent[1]);CHECK(c->completed()->replyLost);
+  CHECK(c->completed()->status==wm::ManagementStatus::Rejected);CHECK(c->completed()->action==wm::ManagementAction::Preview);c->takeCompleted();
+  REQUIRE(c->completed());CHECK(c->completed()->requestSeq==sent[2]);CHECK_FALSE(c->completed()->replyLost);c->takeCompleted();
+  CHECK_FALSE(c->completed());CHECK(c->inFlight()==0);
+}
+TEST_CASE("a reply the queue could not hold is still delivered once from the snapshot") {
+  ManagementPublisher p;p.publish(1);auto c=openClient(p);const auto owner=claim(p,*c);
+  c->setPipelined(true);
+  wm::ManagementRequest read;read.action=wm::ManagementAction::Preview;read.definition="Chair";
+  const auto first=c->send(read);REQUIRE(first);p.pop();
+  // Progress is snapshot-only and leaves the request in flight.
+  publishReply(p,10,owner.id,first,mm::ManagementAction::Preview,mm::ManagementStatus::Pending,false);
+  REQUIRE(c->poll());CHECK_FALSE(c->completed());CHECK(c->inFlight()==1);
+  publishReply(p,11,owner.id,first,mm::ManagementAction::Preview,mm::ManagementStatus::Ok,false);
+  REQUIRE(c->poll());REQUIRE(c->completed());CHECK(c->completed()->requestSeq==first);c->takeCompleted();
+  CHECK_FALSE(c->poll());CHECK_FALSE(c->completed());CHECK(c->inFlight()==0);
+}
+TEST_CASE("a paged reply holds later pipelined replies until it is assembled") {
+  ManagementPublisher p;p.publish(1);auto c=openClient(p);const auto owner=claim(p,*c);
+  c->setPipelined(true);
+  wm::ManagementRequest display;display.action=wm::ManagementAction::DisplayRead;display.display.buildingId=72;
+  wm::ManagementRequest read;read.action=wm::ManagementAction::Preview;read.definition="Chair";
+  const auto paged=c->send(display);REQUIRE(paged);REQUIRE(p.pop()->display());
+  const auto plain=c->send(read);REQUIRE(plain>paged);p.pop();
+  flatbuffers::FlatBufferBuilder full;
+  std::vector<flatbuffers::Offset<mm::DisplayBodyRow>> rows;
+  for(int id=0;id<600;++id)rows.push_back(mm::CreateDisplayBodyRow(full,id,true,false,full.CreateString(std::string(1024,'x')),full.CreateString("Assigned"),15));
+  const auto data=mm::CreateDisplayState(full,72,mm::DisplayOutcome::Available,17,0,false,-1,
+      full.CreateVector(rows),full.CreateVector(std::vector<flatbuffers::Offset<mm::StocksCategoryRow>>{}),
+      full.CreateVector(std::vector<flatbuffers::Offset<mm::StocksGroupRow>>{}),full.CreateVector(std::vector<flatbuffers::Offset<mm::StocksItemRow>>{}));
+  mm::ManagementStateBuilder state(full);state.add_revision(3);state.add_client_id(owner.id);state.add_request_seq(paged);
+  state.add_world_epoch(7);state.add_action(mm::ManagementAction::DisplayRead);state.add_status(mm::ManagementStatus::Ok);state.add_display(data);full.Finish(state.Finish());
+  REQUIRE(full.GetSize()>2*df3d::stocks_pages::pageBytes);REQUIRE(full.GetSize()<=3*df3d::stocks_pages::pageBytes);
+  auto reply=shm::ClientMailbox::open(p.name,1,owner.id,mm::kManagementVersion,mm::kManagementCapacity);REQUIRE(reply);
+  const auto page=[&](uint64_t revision,uint64_t transport,uint32_t offset) {
+    flatbuffers::FlatBufferBuilder b;
+    const auto count=std::min(df3d::stocks_pages::pageBytes,uint32_t(full.GetSize()-offset));
+    const auto part=mm::CreateDisplayReplyPage(b,paged,uint32_t(full.GetSize()),offset,b.CreateVector(full.GetBufferPointer()+offset,count));
+    mm::ManagementStateBuilder envelope(b);envelope.add_revision(revision);envelope.add_client_id(owner.id);envelope.add_request_seq(transport);
+    envelope.add_world_epoch(7);envelope.add_action(mm::ManagementAction::DisplayRead);envelope.add_status(mm::ManagementStatus::Pending);
+    envelope.add_display_page(part);b.Finish(envelope.Finish());
+    REQUIRE(shm::publishReply(reply->region(),b.GetBufferPointer(),b.GetSize(),revision,true));
+  };
+  // The producer serves the first page and the later read at one safe point.
+  page(10,paged,0);publishReply(p,11,owner.id,plain);
+  c->poll();CHECK_FALSE(c->completed());CHECK(c->inFlight()==2);
+  // Every missing page is requested at once, so one more safe point finishes it.
+  std::vector<uint64_t> continuations;
+  for(uint32_t offset=df3d::stocks_pages::pageBytes;offset<full.GetSize();offset+=df3d::stocks_pages::pageBytes) {
+    const auto* next=p.pop();REQUIRE(next->display_reply());CHECK(next->display_reply()->request_seq()==paged);
+    CHECK(next->display_reply()->offset()==offset);continuations.push_back(next->seq());
+  }
+  REQUIRE(continuations.size()==2);
+  CHECK(shm::popCommand(p.region,p.bytes.data(),p.bytes.size())==0);
+  for(size_t k=0;k<continuations.size();++k)page(12+k,continuations[k],uint32_t(k+1)*df3d::stocks_pages::pageBytes);
+  REQUIRE(c->poll());
+  CHECK(shm::popCommand(p.region,p.bytes.data(),p.bytes.size())==0);
+  REQUIRE(c->completed());CHECK(c->completed()->requestSeq==paged);REQUIRE(c->completed()->display);
+  CHECK(c->completed()->display->body.size()==600);c->takeCompleted();
+  REQUIRE(c->completed());CHECK(c->completed()->requestSeq==plain);c->takeCompleted();
+  CHECK_FALSE(c->completed());CHECK(c->inFlight()==0);
 }
 
 #endif

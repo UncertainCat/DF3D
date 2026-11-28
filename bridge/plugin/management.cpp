@@ -215,6 +215,10 @@ bool areaAction(m::ManagementAction a) {
   return a>=m::ManagementAction::AreaCatalog && a<=m::ManagementAction::AreaCandidates;
 }
 constexpr uint32_t kWorkOrderStepBudget=2048;
+// Requests served per update when each finishes at once: two full client
+// pipeline windows, within a soft time allowance measured between requests.
+constexpr unsigned kRequestsPerUpdate=16;
+constexpr auto kRequestBatchBudget=std::chrono::milliseconds(8);
 // Global job-kind bits. Extend the reserved entries when those Lua builders land.
 struct BuilderEntry { m::ManagementAction action; uint32_t domainMask; bool enabled; };
 constexpr std::array<BuilderEntry,df3d_builder::kBuilderKindCount> builderTable{{
@@ -1108,7 +1112,9 @@ bool publishReplyPage(df3d::stocks_pages::Identity identity,uint32_t offset,
   state.add_stocks_page(stocksPart);state.add_production_page(productionPart);state.add_display_page(displayPart);
   b.Finish(state.Finish());
   sh::publishSnapshot(region,b.GetBufferPointer(),b.GetSize(),revision);
-  if(reply)sh::publishSnapshot(reply->region(),b.GetBufferPointer(),b.GetSize(),revision);
+  if(reply)sh::publishReply(reply->region(),b.GetBufferPointer(),b.GetSize(),revision,true);
+  // The client now holds every byte; a served capture is never read again.
+  if(uint64_t(page->offset)+page->bytes.size()>=page->total)pagedReplies.retire(identity);
   reply.reset();status=m::ManagementStatus::Ok;return true;
 }
 void publish() {
@@ -2103,7 +2109,9 @@ void publish() {
     return;
   }
   sh::publishSnapshot(region, b.GetBufferPointer(), b.GetSize(), revision);
-  if(reply)sh::publishSnapshot(reply->region(),b.GetBufferPointer(),b.GetSize(),revision);
+  // Terminal results are queued in completion order so a client's pipelined
+  // requests each keep their reply; progress stays snapshot-only.
+  if(reply)sh::publishReply(reply->region(),b.GetBufferPointer(),b.GetSize(),revision,status!=m::ManagementStatus::Pending);
   if(status!=m::ManagementStatus::Pending)reply.reset();
 }
 bool start(color_ostream& out) {
@@ -5844,7 +5852,6 @@ void run(color_ostream& out) {
         if(!publishReplyPage({epoch,client,q.page_request()},q.page_offset())){message="Stocks reply expired";publish();}
         return;
       }
-      pagedReplies.retire(client);
       if(r->action()==m::ManagementAction::StocksMenuRead){
         std::vector<int32_t> ids;if(q.item_ids())ids.assign(q.item_ids()->begin(),q.item_ids()->end());
         stocks=readStocks(q.category(),UTF2DF(q.query()->str()),ids);
@@ -8166,99 +8173,119 @@ void update(color_ostream& out, uint64_t worldEpoch, bool saving) {
   // Process-owned scratch: avoid a multi-megabyte native update stack allocation.
   static std::vector<uint8_t> commandBytes(m::kManagementCommandCapacity);
   auto* bytes=commandBytes.data();
-  // One request and one shared builder budget per update, paused included.
-  // Preserve the exact native operation through its following-update readback.
-  // Reconnect/Catalog requests stay queued until the outcome has been published.
-  auto n=status==m::ManagementStatus::Pending ? 0u : sh::popCommand(region,bytes,commandBytes.size());
-  if(n==SIZE_MAX){sh::atomicStoreRelease(&region->cmdTail,sh::atomicLoadAcquire(&region->cmdHead));return;}
-  if (n) {
-    flatbuffers::Verifier v(bytes, n);
-    if (!v.VerifyBuffer<m::ConstructionRequest>(nullptr)) {
-      // Unparseable: no client id or seq to address; the broadcast state
-      // still says a request was dropped and why.
-      client=seq=0;
-      rejectRequest(out,warnedMalformedRequest,"Malformed management request (FlatBuffers verification failed)");
-      return;
-    }
-    auto* r = flatbuffers::GetRoot<m::ConstructionRequest>(bytes);
-    if (auto invalid=m::validateConstructionRequest(*r)) {
-      client=r->client_id();seq=r->seq();action=r->action();
-      // client_id and seq parsed: address the Rejected to the client's
-      // mailbox exactly as the accept path does, else it waits for its
-      // timeout. A mailbox that cannot be opened or accept the seq leaves
-      // only the broadcast and the console.
-      auto rejectedReply=sh::ClientMailbox::open(m::kManagementRegionName,
+  // One shared builder budget per update, paused included. A request left
+  // Pending holds the queue: preserve the exact native operation through its
+  // following-update readback. Reconnect/Catalog requests stay queued until the
+  // outcome has been published.
+  bool served=false;
+  // Serves at most one queued request. False where the update ends without
+  // stepping the builders.
+  const auto serve=[&]()->bool {
+    auto n=status==m::ManagementStatus::Pending ? 0u : sh::popCommand(region,bytes,commandBytes.size());
+    if(n==SIZE_MAX){sh::atomicStoreRelease(&region->cmdTail,sh::atomicLoadAcquire(&region->cmdHead));return false;}
+    served=n!=0;
+    if (n) {
+      flatbuffers::Verifier v(bytes, n);
+      if (!v.VerifyBuffer<m::ConstructionRequest>(nullptr)) {
+        // Unparseable: no client id or seq to address; the broadcast state
+        // still says a request was dropped and why.
+        client=seq=0;
+        rejectRequest(out,warnedMalformedRequest,"Malformed management request (FlatBuffers verification failed)");
+        return false;
+      }
+      auto* r = flatbuffers::GetRoot<m::ConstructionRequest>(bytes);
+      if (auto invalid=m::validateConstructionRequest(*r)) {
+        client=r->client_id();seq=r->seq();action=r->action();
+        // client_id and seq parsed: address the Rejected to the client's
+        // mailbox exactly as the accept path does, else it waits for its
+        // timeout. A mailbox that cannot be opened or accept the seq leaves
+        // only the broadcast and the console.
+        auto rejectedReply=sh::ClientMailbox::open(m::kManagementRegionName,
+            sh::atomicLoadAcquire(&m::sessionOwner(region)->generation),r->client_id(),m::kManagementVersion,m::kManagementCapacity);
+        if(rejectedReply && rejectedReply->accept(r->seq())) reply=std::move(rejectedReply);
+        rejectRequest(out,warnedMalformedRequest,*invalid=="Must span multiple elevations" ? *invalid : "Invalid management request: "+*invalid);
+        return false;
+      }
+      auto nextReply=sh::ClientMailbox::open(m::kManagementRegionName,
           sh::atomicLoadAcquire(&m::sessionOwner(region)->generation),r->client_id(),m::kManagementVersion,m::kManagementCapacity);
-      if(rejectedReply && rejectedReply->accept(r->seq())) reply=std::move(rejectedReply);
-      rejectRequest(out,warnedMalformedRequest,*invalid=="Must span multiple elevations" ? *invalid : "Invalid management request: "+*invalid);
-      return;
-    }
-    auto nextReply=sh::ClientMailbox::open(m::kManagementRegionName,
-        sh::atomicLoadAcquire(&m::sessionOwner(region)->generation),r->client_id(),m::kManagementVersion,m::kManagementCapacity);
-    if(!nextReply || !nextReply->accept(r->seq())) {
-      client=r->client_id();seq=r->seq();action=r->action();
-      rejectRequest(out,warnedMailboxUnavailable,nextReply ? "Client mailbox did not accept the request sequence" : "Client mailbox unavailable");
-      return;
-    }
-    reply=std::move(nextReply);
-    client=r->client_id();
-    if(tradeCatalogClient && tradeCatalogClient!=client){tradeCatalogOwner.reset();tradeCatalogClient=0;}
-    seq = r->seq();
-    ++executionSerial;
-    requestStarted = std::chrono::steady_clock::now();
-    action = r->action();
-    clearResult();
-    request.assign(bytes, bytes + n);
-    cursor = r->cursor();
-    if (!m::managementRequestAdmitted(action,r->world_epoch(),epoch,saving)) {
-      status = m::ManagementStatus::Rejected;
-      message = "World changed or fortress unavailable; refresh catalog";
-      publish();
-      return;
-    }
-    if(!m::runtimeManagementAction(action)){status=m::ManagementStatus::Rejected;message="Native screen adapters are retired; semantic replacement unfinished";publish();return;}
-    // Continuations never enter semantic dispatch, including failed/expired reads.
-    if(const auto* page=r->display_reply()) {
-      if(!publishReplyPage({epoch,client,page->request_seq()},page->offset(),df3d::stocks_pages::Family::Display)) {
-        status=m::ManagementStatus::Rejected;message="Display reply expired";publish();
+      if(!nextReply || !nextReply->accept(r->seq())) {
+        client=r->client_id();seq=r->seq();action=r->action();
+        rejectRequest(out,warnedMailboxUnavailable,nextReply ? "Client mailbox did not accept the request sequence" : "Client mailbox unavailable");
+        return false;
       }
-      return;
-    }
-    if(const auto* page=r->production_reply()) {
-      if(!publishReplyPage({epoch,client,page->request_seq()},page->offset(),df3d::stocks_pages::Family::Production)) {
-        status=m::ManagementStatus::Rejected;message="Production reply expired";publish();
+      reply=std::move(nextReply);
+      client=r->client_id();
+      if(tradeCatalogClient && tradeCatalogClient!=client){tradeCatalogOwner.reset();tradeCatalogClient=0;}
+      seq = r->seq();
+      ++executionSerial;
+      requestStarted = std::chrono::steady_clock::now();
+      action = r->action();
+      clearResult();
+      request.assign(bytes, bytes + n);
+      cursor = r->cursor();
+      if (!m::managementRequestAdmitted(action,r->world_epoch(),epoch,saving)) {
+        status = m::ManagementStatus::Rejected;
+        message = "World changed or fortress unavailable; refresh catalog";
+        publish();
+        return false;
       }
-      return;
+      if(!m::runtimeManagementAction(action)){status=m::ManagementStatus::Rejected;message="Native screen adapters are retired; semantic replacement unfinished";publish();return false;}
+      // Continuations never enter semantic dispatch, including failed/expired reads.
+      if(const auto* page=r->display_reply()) {
+        if(!publishReplyPage({epoch,client,page->request_seq()},page->offset(),df3d::stocks_pages::Family::Display)) {
+          status=m::ManagementStatus::Rejected;message="Display reply expired";publish();
+        }
+        return false;
+      }
+      if(const auto* page=r->production_reply()) {
+        if(!publishReplyPage({epoch,client,page->request_seq()},page->offset(),df3d::stocks_pages::Family::Production)) {
+          status=m::ManagementStatus::Rejected;message="Production reply expired";publish();
+        }
+        return false;
+      }
+      status = m::ManagementStatus::Pending;
     }
-    if(!(r->stocks_menu() && r->stocks_menu()->page_request()))pagedReplies.retire(client);
-    status = m::ManagementStatus::Pending;
-  }
-  if (status == m::ManagementStatus::Pending) {
-    // A broken continuation must not starve every other client. A timeout is
-    // an unconfirmed outcome, never evidence to replay a possible mutation.
-    if (std::chrono::steady_clock::now() - requestStarted >= std::chrono::seconds(10)) {
-      status = m::ManagementStatus::Rejected;
-      if(construction.placed)mutated=true;
-      message = "Operation did not confirm in time; refresh game state before another change";
-      publish();
-      request.clear();
-      return;
+    if (status == m::ManagementStatus::Pending) {
+      // A broken continuation must not starve every other client. A timeout is
+      // an unconfirmed outcome, never evidence to replay a possible mutation.
+      if (std::chrono::steady_clock::now() - requestStarted >= std::chrono::seconds(10)) {
+        status = m::ManagementStatus::Rejected;
+        if(construction.placed)mutated=true;
+        message = "Operation did not confirm in time; refresh game state before another change";
+        publish();
+        request.clear();
+        return false;
+      }
+      if (saving || !epoch) {
+        status = m::ManagementStatus::Rejected;
+        if(construction.placed)mutated=true;
+        message = "Fortress unavailable";
+        publish();
+        return false;
+      }
+      const auto timingAction=static_cast<size_t>(action);
+      const auto started=std::chrono::steady_clock::now();
+      run(out);
+      const auto elapsed=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count());
+      if(timingAction<actionTimings.size()) {
+        auto& t=actionTimings[timingAction];++t.count;t.last=elapsed;t.max=std::max(t.max,elapsed);
+      }
     }
-    if (saving || !epoch) {
-      status = m::ManagementStatus::Rejected;
-      if(construction.placed)mutated=true;
-      message = "Fortress unavailable";
-      publish();
-      return;
-    }
-    const auto timingAction=static_cast<size_t>(action);
-    const auto started=std::chrono::steady_clock::now();
-    run(out);
-    const auto elapsed=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count());
-    if(timingAction<actionTimings.size()) {
-      auto& t=actionTimings[timingAction];++t.count;t.last=elapsed;t.max=std::max(t.max,elapsed);
-    }
-  }
+    return true;
+  };
+  bool settled=serve();
+  // An open panel issues several independent reads. Serve the ones already
+  // queued behind a finished read at this same safe point instead of one per
+  // update, so they answer together and from one consistent game state.
+  // Anything that changed DF ends the batch: later requests observe the game
+  // only after DF has run a frame, exactly as before. The count and time caps
+  // are soft, checked between requests only.
+  const auto batchStarted=std::chrono::steady_clock::now();
+  for(unsigned count=1;df3d_builder::continueBatch(count,kRequestsPerUpdate,served,
+      status==m::ManagementStatus::Pending,mutated,remainingSteps,
+      std::chrono::steady_clock::now()-batchStarted<kRequestBatchBudget);++count)
+    settled=serve();
+  if(!settled)return;
   if(citizenRecalcPending)builderActive|=0x10;
   if(!saving && epoch && builderActive && remainingSteps)stepBuilder(out,remainingSteps);
 }

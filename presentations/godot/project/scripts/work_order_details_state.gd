@@ -99,7 +99,15 @@ func set_query(value: String) -> void:
 	changed.emit()
 func _read_choices(cursor:=0) -> void:
 	phase=Phase.Reading
-	_send({"action":C.ManagementAction.WorkOrderInspect,"workshop_id":building_id,"id":order_id,"expected_revision":snapshot.revision,"details":{"option":snapshot.selected_option,"query":query,"cursor":cursor,"expected_choices_revision":snapshot.choices_revision,"dye_target":dye_target,"dye_filter_applied":dye_filter_applied}})
+	var intent: Dictionary={"action":C.ManagementAction.WorkOrderInspect,"workshop_id":building_id,"id":order_id,"expected_revision":snapshot.revision,"details":{"option":snapshot.selected_option,"query":query,"cursor":cursor,"expected_choices_revision":snapshot.choices_revision,"dye_target":dye_target,"dye_filter_applied":dye_filter_applied}}
+	_send(intent)
+	# Once the first page has fixed the revisions and total, its remaining pages travel together;
+	# the cursor is nested, so the predicted requests are built here.
+	if ticket!=0 and cursor>0 and service.has_method("read_ahead"):
+		var later: Array=[]
+		for next in range(cursor+128,int(snapshot.get("total",0)),128):
+			var predicted: Dictionary=intent.duplicate(true);predicted.details.cursor=next;later.append(predicted)
+		if not later.is_empty():service.read_ahead("work_orders",later)
 func open_dye_target(target: int) -> void:
 	if phase!=Phase.Ready or ticket!=0 or has_art() or snapshot.options[snapshot.selected_option].kind not in [4,5]:return
 	dye_target=target;dye_filter_applied=false;query="";first=0;rows=[];phase=Phase.Reading

@@ -32,12 +32,14 @@ func open(id: int) -> void:
 	close()
 	if (id<0 and id!=-2) or id>2147483647:return
 	building_id=id;phase=Phase.Reading;_read(0)
-func _read(cursor: int) -> void:
+func _read(cursor: int,total: int=0) -> void:
 	var intent: Dictionary={"action":C.ManagementAction.WorkOrderCatalog,"workshop_id":building_id,"cursor":cursor,"expected_list_revision":revision,"query":query}
 	if building_id==-2 and not groups.is_empty():
 		var group: Dictionary=groups[selected_group]
 		intent.group_type=group.type;intent.group_subtype=group.subtype;intent.group_custom=group.custom
 	_send(intent)
+	# Once the first page has fixed the list, its remaining pages travel together.
+	if ticket!=0 and revision!=0 and total>0 and service.has_method("read_ahead_pages"):service.read_ahead_pages("work_orders",intent,total,128,"cursor")
 func select_group(index: int) -> void:
 	if building_id!=-2 or phase!=Phase.Ready or index<0 or index>=groups.size() or index==selected_group:return
 	selected_group=index;rows=[];phase=Phase.Reading;_read(0)
@@ -96,6 +98,6 @@ func _receive(result: Dictionary,sent: Dictionary) -> void:
 	revision=received_revision;rows.append_array(page)
 	if next!=0:
 		if next!=rows.size() or next<=int(sent.cursor):_fail(Phase.Rejected);return
-		_read(next);return
+		_read(next,total);return
 	if rows.size()!=total:_fail(Phase.Rejected);return
 	phase=Phase.Ready;changed.emit()

@@ -249,7 +249,12 @@ func _process(delta: float):
 		last_size = size
 		redraw()
 	elapsed += delta
-	if elapsed < 0.25: return
+	# Details this selection is still waiting for are requested, collected and
+	# shown without waiting for the routine cadences: the creature channel is
+	# otherwise serviced every 0.1 s and displayed facts re-compared every 0.25 s.
+	var awaiting: bool = int(selected.get("kind",-1)) == 1 and (creature_generation == -1 or creature_display.get("loading", false))
+	if awaiting and world.has_method("update_resident_info"): world.update_resident_info()
+	if elapsed < 0.25 and not awaiting: return
 	elapsed = 0
 	var current_epoch := int(world.resident_info_state().get("world_epoch",0))
 	if epoch != 0 and epoch != current_epoch: close_panel(); return

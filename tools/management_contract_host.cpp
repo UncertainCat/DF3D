@@ -983,8 +983,9 @@ int main(int argc,char** argv) {
       const auto* value=flatbuffers::GetRoot<m::ManagementState>(b.GetBufferPointer());
       if(auto error=m::validateManagementState(*value))throw std::runtime_error(*error);
       require(sh::publishSnapshot(region,b.GetBufferPointer(),b.GetSize(),0),"publish");
-      if(request){reply=sh::ClientMailbox::open(m::kManagementRegionName,1,request->client_id(),m::kManagementVersion,m::kManagementCapacity);
-        require(bool(reply),"reply mailbox");require(sh::publishSnapshot(reply->region(),b.GetBufferPointer(),b.GetSize(),0),"reply publish");}
+      // As the plugin does: a terminal reply is delivered through the reply queue.
+      if(request){reply=sh::ClientMailbox::open(m::kManagementRegionName,1,request->client_id(),m::kManagementVersion,m::kManagementCapacity,sh::replyRingCapacity(m::kManagementCapacity));
+        require(bool(reply),"reply mailbox");require(sh::publishReply(reply->region(),b.GetBufferPointer(),b.GetSize(),0,true),"reply publish");}
     };
     using A=m::ManagementAction;
     const std::vector<A> expectations{A::Catalog,A::AreaUpdate,A::Place,A::Catalog,A::Catalog,

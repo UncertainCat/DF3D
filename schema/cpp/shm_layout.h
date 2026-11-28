@@ -450,6 +450,38 @@ inline bool pushCommand(RegionHeader* h, const uint8_t* bytes, uint32_t len) {
   return true;
 }
 
+// Consumer: step over the next entry without copying it, for an entry that is
+// well formed but larger than the consumer accepts. False when the ring is
+// empty or the entry is corrupt (the consumer should then reset tail to head).
+inline bool dropCommand(RegionHeader* h) {
+  const uint32_t cap = h->commandCapacity;
+  uint64_t tail = atomicLoadAcquire(&h->cmdTail);
+  const uint64_t head = atomicLoadAcquire(&h->cmdHead);
+  while (true) {
+    if (tail >= head) return false;
+    const uint32_t off = static_cast<uint32_t>(tail % cap);
+    const uint32_t contiguous = cap - off;
+    if (contiguous < 4u) { tail += contiguous; continue; }
+    uint32_t len = 0;
+    std::memcpy(&len, ringData(h) + off, 4);
+    if (len == kRingWrapMarker) { tail += contiguous; continue; }
+    if (len > cap) return false;
+    const uint64_t need = 4u + detail::alignUp4(len);
+    if (need > contiguous || tail + need > head) return false;
+    atomicStoreRelease(&h->cmdTail, tail + need);
+    return true;
+  }
+}
+
+// Producer: whether an entry of `len` bytes is certain to fit now, wherever the
+// write position is. A wrap can waste up to one entry of space, so twice the
+// entry is required; a consumer only ever frees more.
+inline bool commandRoom(const RegionHeader* h, uint32_t len) {
+  const uint64_t need = 4u + detail::alignUp4(len);
+  const uint64_t used = atomicLoadAcquire(&h->cmdHead) - atomicLoadAcquire(&h->cmdTail);
+  return used <= h->commandCapacity && h->commandCapacity - used >= 2 * need + 8u;
+}
+
 // Bridge: dequeue one command into `out` (capacity outCap). Returns the
 // command length, 0 if the ring is empty, or SIZE_MAX if the entry is
 // corrupt/oversized (consumer should log and reset tail to head).

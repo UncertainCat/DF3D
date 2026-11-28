@@ -162,6 +162,9 @@ public:
     // Lets the one management service keep several reads in flight; returns
     // how many. Replies are then taken in order through management_payload.
     int64_t set_management_pipelined(bool enabled);
+    // Releases a sent request the service has reported unknown; see
+    // wm::ManagementClient::abandon.
+    void management_abandon(int64_t sequence) { if (managementClient_ && sequence > 0) managementClient_->abandon(uint64_t(sequence)); }
     void update_resident_info();
     void demand_resident_info(int64_t demand);
     void refresh_resident_info();

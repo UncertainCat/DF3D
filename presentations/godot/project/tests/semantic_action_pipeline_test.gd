@@ -81,9 +81,17 @@ class SerialWorld:
 class PipelinedWorld:
 	extends SerialWorld
 	func _init(): per_update = 16
+	var abandoned := {}
 	func set_management_pipelined(enabled):
 		window = 8 if enabled else 1
 		return window
+	# The service gave up on this request: it leaves the window, and whatever
+	# the producer eventually answers for it is ignored.
+	func management_abandon(given_up):
+		abandoned[given_up] = true; flight -= 1
+	func update() -> void:
+		super.update()
+		replies = replies.filter(func(reply): return not abandoned.has(reply.request_seq))
 
 func check(ok: bool, message: String) -> void:
 	if not ok:
@@ -208,12 +216,22 @@ func test_timeouts_cover_every_sent_request() -> void:
 	service.poll(); service.poll(0.5); check(results.is_empty() and world.inbox.size() == 2, "both reads are in flight")
 	service.poll(0.6)
 	check(results.size() == 2 and results.a.outcome == "unknown" and results.b.outcome == "unknown", "each sent request times out as unknown")
-	var later := service.submit("construction", read("c"), Callable())
+	check(service._flight.is_empty() and service._active == 0 and service._requests.is_empty() and world.flight == 0, "given-up requests still hold the window")
+	# A request DF never answers must not stop later changes from being sent.
+	var later := service.submit("construction", write("w"), Callable())
 	service.poll(5.0)
-	check(world.inbox.size() == 3 and service._flight.size() == 3, "timed-out reads keep draining; later reads still travel")
+	check(world.inbox.size() == 3 and service._flight.size() == 1, "a change is blocked behind requests already reported unknown")
 	world.per_update = 16; world.update(); service.poll()
-	check(service._flight.is_empty() and service.result(later).status == S.Ok and results.size() == 2, "late receipts settle without reviving observers")
+	check(service._flight.is_empty() and service.result(later).status == S.Ok and results.size() == 2, "late receipts were delivered or revived observers")
+	check(results.a.outcome == "unknown" and world.replies.is_empty(), "an unknown outcome was later replaced")
 	service.free()
+	# The serial transport keeps its contract: the timed-out request holds the channel.
+	var serial := SerialWorld.new(); serial.per_update = 0
+	var old := Service.new(); old.configure(serial); old.timeout_seconds = 1.0
+	old.submit("construction", read("a"), Callable()); old.submit("construction", write("w"), Callable())
+	old.poll(); old.poll(1.5); old.poll(1.5)
+	check(serial.inbox.size() == 1 and old._active != 0, "serial transport released a timed-out request")
+	old.free()
 
 func test_world_change_invalidates_the_window() -> void:
 	var world := PipelinedWorld.new(); var service := Service.new(); service.configure(world)
@@ -368,7 +386,39 @@ func test_sheet_open_round_trips() -> void:
 		header.changed.disconnect(follow)
 		contents.dispose(); header.dispose(); service.free()
 
+func test_prediction_is_not_adopted_across_a_change() -> void:
+	var world := PipelinedWorld.new(); var service := Service.new(); service.configure(world)
+	var seen: Array = []
+	var note := func(_t, result, _s): seen.append(result.name)
+	service.submit("construction", read("a"), note)
+	service.read_ahead("construction", [read("x")])
+	# A change to DF is submitted, then the read the prediction anticipated.
+	# The prediction may be answered from before the change: the reader must
+	# get its own request, sent after the change's receipt.
+	service.submit("construction", write("w"), note)
+	var reader := service.submit("construction", read("x"), note)
+	settle(service, world, func(): return seen.size() == 3)
+	check(world.updates == [["a","x"],["w"],["x"]], "a read behind a change was answered from before it: %s" % [world.updates])
+	check(seen == ["a","w","x"] and service.result(reader).status == S.Ok, "reader order around a change: %s" % [seen])
+	check(service._requests.is_empty() and service._held.is_empty(), "the unused prediction was not discarded")
+	# The same holds while the prediction is still queued or already in flight.
+	service.submit("construction", read("b"), note)
+	service.read_ahead("construction", [read("y")])
+	service.poll()
+	service.submit("construction", write("v"), note)
+	service.submit("construction", read("y"), note)
+	settle(service, world, func(): return seen.size() == 6)
+	check(world.updates.slice(3) == [["b","y"],["v"],["y"]] and seen.slice(3) == ["b","v","y"], "in-flight prediction adopted across a change: %s" % [world.updates])
+	# Without a change in between, adoption still saves the request.
+	service.submit("construction", read("c"), note)
+	service.read_ahead("construction", [read("z")])
+	service.submit("construction", read("z"), note)
+	settle(service, world, func(): return seen.size() == 8)
+	check(world.updates.back() == ["c","z"], "plain adoption regressed: %s" % [world.updates])
+	service.free()
+
 func run() -> void:
+	test_prediction_is_not_adopted_across_a_change()
 	test_sheet_open_round_trips()
 	test_orphaned_reply_does_not_block_later_ones()
 	test_tasks_list_round_trips()

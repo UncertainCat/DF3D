@@ -50,6 +50,10 @@ func submit(domain: String, request: Dictionary, observer: Callable) -> int:
 	for candidate in _requests:
 		var ahead: Dictionary = _requests[candidate]
 		if ahead.get("ahead", false) and not ahead.unknown and ahead.domain == domain and ahead.request == request:
+			# A prediction made before a change to DF was submitted may be
+			# answered from the state before that change. Never hand it to a
+			# reader that asked afterwards; that reader gets its own request.
+			if _barrier_after(candidate): break
 			# The predicted read is already queued, sent or answered: this
 			# submission takes it over instead of asking DF again.
 			ahead.ahead = false; ahead.observer = observer
@@ -251,14 +255,24 @@ func poll(delta: float = 0.0) -> void:
 	for unclaimed in _held: _requests.erase(unclaimed)
 	_held.clear()
 	if not bool(state.get("transport_alive", true)) or int(state.get("world_epoch", 0)) != epoch: return
+	var abandoned: Array[int] = []
 	for sent in _flight:
 		var item: Dictionary = _requests[sent]
 		var stalled: bool = sent == _flight[0] and int(state.get("revision", 0)) == 0 and int(state.get("status", Status.Idle)) == Status.Rejected
 		if not item.unknown and (float(item.elapsed) >= timeout_seconds or stalled):
 			item.unknown = true
-			if item.get("ahead", false): continue
 			_publish(sent, {"status": Status.Rejected, "outcome": "unknown", "message": "The result is unknown; it will not be retried automatically"})
-			# Keep draining this sequence: releasing a timed-out mutation could overwrite its receipt.
+			# On the serial transport, keep draining this sequence: releasing a
+			# timed-out mutation could let its late receipt be taken for another's.
+			# A pipelined transport matches every receipt to its own sequence, so
+			# the ticket leaves the window instead of holding it forever; a late
+			# receipt is then ignored and the outcome stays unknown.
+			if _window > 1 and world.has_method("management_abandon"): abandoned.append(sent)
+	for sent in abandoned:
+		world.management_abandon(int(_requests[sent].sequence))
+		_flight.erase(sent)
+		_requests.erase(sent)
+	_active = 0 if _flight.is_empty() else _flight[0]
 	if _flight.is_empty() and _needs_claim:
 		_claim_delay = maxf(0.0, _claim_delay - maxf(0.0, delta))
 		if _claim_delay > 0.0 or epoch <= 0 or not world.is_live(): return
@@ -295,6 +309,11 @@ func poll(delta: float = 0.0) -> void:
 			item.sequence = sequence
 			_flight.append(ticket)
 			_active = _flight[0]
+
+func _barrier_after(ticket: int) -> bool:
+	for other in _requests:
+		if int(other) > ticket and _solitary(int(_requests[other].request.get("action", -1))): return true
+	return false
 
 # Reads may share a safe point. Anything that changes DF, and the catalog
 # claim every other request depends on, is sent only once all earlier

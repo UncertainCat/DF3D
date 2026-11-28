@@ -63,20 +63,25 @@ TEST_CASE("client mailbox: concurrent writers, abandoned mutex, per-client repli
     }
     for(auto child:children){REQUIRE_MESSAGE(WaitForSingleObject(child,5000)==WAIT_OBJECT_0,"producer completed");DWORD code=1;GetExitCodeProcess(child,&code);CHECK_MESSAGE(code==0,"producer passed");CloseHandle(child);}
     CHECK_MESSAGE(sh::atomicLoadAcquire(&region->entityFullRequest)==800,"atomic full requests not lost");
-    auto a=sh::ClientMailbox::create(name,99,version,capacity),b=sh::ClientMailbox::create(name,99,version,capacity);
+    const uint32_t queue=sh::replyRingCapacity(capacity);
+    auto a=sh::ClientMailbox::create(name,99,version,capacity,queue),b=sh::ClientMailbox::create(name,99,version,capacity);
     REQUIRE_MESSAGE((a&&b&&a->id()!=b->id()),"distinct same-process clients");
-    auto serverA=sh::ClientMailbox::open(name,99,a->id(),version,capacity);
+    auto serverA=sh::ClientMailbox::open(name,99,a->id(),version,capacity,queue);
+    // Only a pipelined channel's mailboxes carry a reply queue, and both ends must agree on it.
+    CHECK_MESSAGE(b->region()->commandCapacity==sh::kNoReplyQueue,"plain mailbox keeps the minimal ring");
+    CHECK_MESSAGE(!sh::ClientMailbox::open(name,99,a->id(),version,capacity),"queue layout mismatch rejected");
+    CHECK_MESSAGE(!sh::ClientMailbox::open(name,99,b->id(),version,capacity,queue),"queue layout mismatch rejected");
     auto serverB=sh::ClientMailbox::open(name,99,b->id(),version,capacity);
     REQUIRE_MESSAGE((serverA&&serverB),"validated reply endpoints");
     CHECK_MESSAGE((serverA->accept(1)&&!serverA->accept(1)&&serverB->accept(1)),"dedup is per client");
-    CHECK_MESSAGE(!sh::ClientMailbox::open(name,98,a->id(),version,capacity),"old generation cannot attach");
-    CHECK_MESSAGE(!sh::ClientMailbox::open(name,99,a->id(),version+1,capacity),"version mismatch rejected");
+    CHECK_MESSAGE(!sh::ClientMailbox::open(name,98,a->id(),version,capacity,queue),"old generation cannot attach");
+    CHECK_MESSAGE(!sh::ClientMailbox::open(name,99,a->id(),version+1,capacity,queue),"version mismatch rejected");
     const Message answerA{1,11},answerB{1,22};
     CHECK_MESSAGE(sh::publishSnapshot(serverA->region(),reinterpret_cast<const uint8_t*>(&answerA),sizeof(answerA),1),"answer A");
     for(int i=0;i<100;++i)CHECK_MESSAGE(sh::publishSnapshot(serverB->region(),reinterpret_cast<const uint8_t*>(&answerB),sizeof(answerB),i),"answer B");
     Message answer{};CHECK_MESSAGE((sh::readLatestSnapshot(a->region(),reinterpret_cast<uint8_t*>(&answer),sizeof(answer))==sizeof(answer)&&answer.check==11),"A reply survives B publications");
     // Replies queue in completion order beside the latest-publication snapshot.
-    CHECK_MESSAGE(a->region()->commandCapacity==sh::replyRingCapacity(capacity),"reply queue capacity");
+    CHECK_MESSAGE(a->region()->commandCapacity==queue,"reply queue capacity");
     const Message queued[3]={{2,33},{3,44},{4,55}};
     for(const auto& value:queued)CHECK_MESSAGE(sh::publishReply(serverA->region(),reinterpret_cast<const uint8_t*>(&value),sizeof(value),value.seq,true),"queued reply");
     const Message progress{5,66};
@@ -87,16 +92,43 @@ TEST_CASE("client mailbox: concurrent writers, abandoned mutex, per-client repli
     }
     CHECK_MESSAGE(sh::popCommand(a->region(),reinterpret_cast<uint8_t*>(&answer),sizeof(answer))==0,"progress is not queued");
     CHECK_MESSAGE((sh::readLatestSnapshot(a->region(),reinterpret_cast<uint8_t*>(&answer),sizeof(answer))==sizeof(answer)&&answer.check==66),"snapshot holds the latest publication");
-    // A full queue reports the loss; the snapshot still carries the reply.
-    std::vector<uint8_t> large(capacity,7);size_t held=0;
-    while(sh::publishReply(serverA->region(),large.data(),large.size(),100+held,true))++held;
-    CHECK_MESSAGE((held>=8&&held<=16),"queue holds a pipeline window of maximal replies");
-    std::vector<uint8_t> latest(capacity);
-    CHECK_MESSAGE(sh::readLatestSnapshot(a->region(),latest.data(),latest.size())==large.size(),"unqueued reply remains readable");
+    // Nothing the client could not read back is queued.
+    std::vector<uint8_t> oversized(capacity+1,9);
+    CHECK_MESSAGE(!sh::publishReply(serverA->region(),oversized.data(),oversized.size(),6,true),"oversized reply refused");
+    CHECK_MESSAGE(sh::popCommand(a->region(),reinterpret_cast<uint8_t*>(&answer),sizeof(answer))==0,"oversized reply not queued");
+    // The producer checks for room before it runs a request: while that check
+    // passes a maximal reply is always queued, wherever the write position is.
+    std::vector<uint8_t> large(capacity,7),popped(capacity);size_t held=0,produced=0;
+    for(int round=0;round<200;++round) {
+        while(sh::replyQueueHasRoom(serverA->region())) {
+            REQUIRE_MESSAGE(sh::publishReply(serverA->region(),large.data(),large.size(),100+produced,true),"room check admitted a reply that did not fit");
+            ++held;++produced;
+        }
+        CHECK_MESSAGE(held>=8,"queue holds a pipeline window of maximal replies");
+        // The client drains a varying part; odd sizes move the write position.
+        const size_t drain=1+size_t(round%7);
+        for(size_t k=0;k<drain && held;++k,--held)REQUIRE_MESSAGE(sh::popCommand(a->region(),popped.data(),popped.size())==large.size(),"queued reply intact");
+        const Message small{produced,produced};
+        if(sh::replyQueueHasRoom(serverA->region())){REQUIRE_MESSAGE(sh::publishReply(serverA->region(),reinterpret_cast<const uint8_t*>(&small),sizeof(small),produced,true),"small reply");
+            Message back{};while(held){REQUIRE_MESSAGE(sh::popCommand(a->region(),popped.data(),popped.size())==large.size(),"order kept");--held;}
+            REQUIRE_MESSAGE((sh::popCommand(a->region(),reinterpret_cast<uint8_t*>(&back),sizeof(back))==sizeof(back)&&back.seq==produced),"small reply order");}
+    }
+    // An entry too large for the reader is stepped over alone.
+    while(sh::popCommand(a->region(),popped.data(),popped.size())) {}
+    const Message before{1,1},after{2,2};
+    REQUIRE_MESSAGE(sh::pushCommand(serverA->region(),reinterpret_cast<const uint8_t*>(&before),sizeof(before)),"before");
+    REQUIRE_MESSAGE(sh::pushCommand(serverA->region(),large.data(),uint32_t(large.size())),"too large for a small reader");
+    REQUIRE_MESSAGE(sh::pushCommand(serverA->region(),reinterpret_cast<const uint8_t*>(&after),sizeof(after)),"after");
+    Message read{};
+    CHECK_MESSAGE(sh::popCommand(a->region(),reinterpret_cast<uint8_t*>(&read),sizeof(read))==sizeof(read),"entry before");
+    CHECK_MESSAGE(sh::popCommand(a->region(),reinterpret_cast<uint8_t*>(&read),sizeof(read))==SIZE_MAX,"oversized entry reported");
+    CHECK_MESSAGE(sh::dropCommand(a->region()),"oversized entry stepped over");
+    CHECK_MESSAGE((sh::popCommand(a->region(),reinterpret_cast<uint8_t*>(&read),sizeof(read))==sizeof(read)&&read.seq==2),"entry after survives");
+    CHECK_MESSAGE(!sh::dropCommand(a->region()),"nothing to step over");
     const auto closedId=b->id();serverB.reset();b.reset();
     CHECK_MESSAGE(!sh::ClientMailbox::open(name,99,closedId,version,capacity),"disconnected client cannot accept work");
     sh::mailboxOwner(a->region())->created=0;
-    CHECK_MESSAGE(!sh::ClientMailbox::open(name,99,a->id(),version,capacity),"wrong process creation identity rejected");
+    CHECK_MESSAGE(!sh::ClientMailbox::open(name,99,a->id(),version,capacity,queue),"wrong process creation identity rejected");
     UnmapViewOfFile(region);CloseHandle(mapping);
 }
 #else

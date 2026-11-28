@@ -183,6 +183,16 @@ bool warnedStartFailure = false;
 // Once-per-map-load log throttles for dropped requests.
 bool warnedMalformedRequest = false, warnedMailboxUnavailable = false;
 uint64_t rejectedRequests = 0;
+// Replies a client mailbox refused, and requests dropped after waiting for room.
+uint64_t undeliveredReplies = 0, parkedDropped = 0;
+std::vector<uint8_t> parkedRequest;
+std::chrono::steady_clock::time_point parkedSince;
+uint32_t captureSweep = 0;
+std::unique_ptr<sh::ClientMailbox> openMailbox(uint64_t id) {
+  return sh::ClientMailbox::open(m::kManagementRegionName,
+      sh::atomicLoadAcquire(&m::sessionOwner(region)->generation),id,m::kManagementVersion,
+      m::kManagementCapacity,sh::replyRingCapacity(m::kManagementCapacity));
+}
 // Citizen rows whose unit id no longer resolves (a stale Lua-reported id).
 uint64_t staleUnitsSkipped = 0;
 // publish() falls back to a fixed minimal Rejected state when the built
@@ -219,6 +229,12 @@ constexpr uint32_t kWorkOrderStepBudget=2048;
 // pipeline windows, within a soft time allowance measured between requests.
 constexpr unsigned kRequestsPerUpdate=16;
 constexpr auto kRequestBatchBudget=std::chrono::milliseconds(8);
+// A request whose client has no room for its reply waits here, at the head of
+// the queue, until that client drains its mailbox; it is not run meanwhile.
+// One that waits this long is dropped unrun: its client reports it unknown.
+constexpr auto kParkedRequestLimit=std::chrono::seconds(10);
+// Updates between checks for captures whose client has gone away.
+constexpr uint32_t kCaptureSweepUpdates=256;
 // Global job-kind bits. Extend the reserved entries when those Lua builders land.
 struct BuilderEntry { m::ManagementAction action; uint32_t domainMask; bool enabled; };
 constexpr std::array<BuilderEntry,df3d_builder::kBuilderKindCount> builderTable{{
@@ -1112,9 +1128,12 @@ bool publishReplyPage(df3d::stocks_pages::Identity identity,uint32_t offset,
   state.add_stocks_page(stocksPart);state.add_production_page(productionPart);state.add_display_page(displayPart);
   b.Finish(state.Finish());
   sh::publishSnapshot(region,b.GetBufferPointer(),b.GetSize(),revision);
-  if(reply)sh::publishReply(reply->region(),b.GetBufferPointer(),b.GetSize(),revision,true);
+  // Room was checked before this request was accepted, so a refusal means a
+  // broken mailbox. Keep the capture then: the client fails the transfer.
+  const bool delivered=reply && sh::publishReply(reply->region(),b.GetBufferPointer(),b.GetSize(),revision,true);
+  if(!delivered)++undeliveredReplies;
   // The client now holds every byte; a served capture is never read again.
-  if(uint64_t(page->offset)+page->bytes.size()>=page->total)pagedReplies.retire(identity);
+  if(delivered && uint64_t(page->offset)+page->bytes.size()>=page->total)pagedReplies.retire(identity);
   reply.reset();status=m::ManagementStatus::Ok;return true;
 }
 void publish() {
@@ -2111,7 +2130,7 @@ void publish() {
   sh::publishSnapshot(region, b.GetBufferPointer(), b.GetSize(), revision);
   // Terminal results are queued in completion order so a client's pipelined
   // requests each keep their reply; progress stays snapshot-only.
-  if(reply)sh::publishReply(reply->region(),b.GetBufferPointer(),b.GetSize(),revision,status!=m::ManagementStatus::Pending);
+  if(reply && !sh::publishReply(reply->region(),b.GetBufferPointer(),b.GetSize(),revision,status!=m::ManagementStatus::Pending))++undeliveredReplies;
   if(status!=m::ManagementStatus::Pending)reply.reset();
 }
 bool start(color_ostream& out) {
@@ -5418,8 +5437,7 @@ void run(color_ostream& out) {
     publish();return;
   }
   // A closed mailbox retires its unfinished tail. Already applied effects stay.
-  if(noblesSymbolOwner && !sh::ClientMailbox::open(m::kManagementRegionName,
-      sh::atomicLoadAcquire(&m::sessionOwner(region)->generation),noblesSymbolOwner->client,m::kManagementVersion,m::kManagementCapacity))noblesSymbolOwner.reset();
+  if(noblesSymbolOwner && !openMailbox(noblesSymbolOwner->client))noblesSymbolOwner.reset();
   if(r->action()>=m::ManagementAction::NoblesSymbolsRead && r->action()<=m::ManagementAction::NoblesSymbolsContinue){
     status=m::ManagementStatus::Rejected;message.clear();nobles.emplace();
     const auto& q=*r->nobles();using Outcome=df3d_nobles::DraftCommitOutcome;
@@ -8087,6 +8105,7 @@ void stop() {
   }
   reply.reset();
   pagedReplies.clear();
+  parkedRequest.clear();captureSweep=0;
   epoch = revision = client = seq = 0;
   request.clear();
   clearResult();
@@ -8126,6 +8145,7 @@ void printTiming(color_ostream& out) {
     if(t.count) out.print("  management action {}: {} callbacks; {} / {} us last/max (native + serialization)\n",i,t.count,t.last,t.max);
   }
   out.print("  management requests: {} rejected before dispatch, {} stale citizen rows skipped\n",rejectedRequests,staleUnitsSkipped);
+  out.print("  management replies: {} refused by a client mailbox, {} requests dropped waiting for mailbox room, {} bytes of reply captures\n",undeliveredReplies,parkedDropped,pagedReplies.retained());
 }
 // A request that cannot be dispatched still gets a visible outcome: the
 // broadcast region carries Rejected with the reason (and the client/seq when
@@ -8181,7 +8201,11 @@ void update(color_ostream& out, uint64_t worldEpoch, bool saving) {
   // Serves at most one queued request. False where the update ends without
   // stepping the builders.
   const auto serve=[&]()->bool {
-    auto n=status==m::ManagementStatus::Pending ? 0u : sh::popCommand(region,bytes,commandBytes.size());
+    size_t n=0;
+    if(status!=m::ManagementStatus::Pending) {
+      if(!parkedRequest.empty()){n=parkedRequest.size();std::memcpy(bytes,parkedRequest.data(),n);}
+      else n=sh::popCommand(region,bytes,commandBytes.size());
+    }
     if(n==SIZE_MAX){sh::atomicStoreRelease(&region->cmdTail,sh::atomicLoadAcquire(&region->cmdHead));return false;}
     served=n!=0;
     if (n) {
@@ -8200,14 +8224,23 @@ void update(color_ostream& out, uint64_t worldEpoch, bool saving) {
         // mailbox exactly as the accept path does, else it waits for its
         // timeout. A mailbox that cannot be opened or accept the seq leaves
         // only the broadcast and the console.
-        auto rejectedReply=sh::ClientMailbox::open(m::kManagementRegionName,
-            sh::atomicLoadAcquire(&m::sessionOwner(region)->generation),r->client_id(),m::kManagementVersion,m::kManagementCapacity);
+        auto rejectedReply=openMailbox(r->client_id());
         if(rejectedReply && rejectedReply->accept(r->seq())) reply=std::move(rejectedReply);
         rejectRequest(out,warnedMalformedRequest,*invalid=="Must span multiple elevations" ? *invalid : "Invalid management request: "+*invalid);
         return false;
       }
-      auto nextReply=sh::ClientMailbox::open(m::kManagementRegionName,
-          sh::atomicLoadAcquire(&m::sessionOwner(region)->generation),r->client_id(),m::kManagementVersion,m::kManagementCapacity);
+      auto nextReply=openMailbox(r->client_id());
+      // Never run a request whose reply could not be queued for its client.
+      if(nextReply && df3d_builder::mustPark(sh::replyQueueHasRoom(nextReply->region()),
+          !parkedRequest.empty() && std::chrono::steady_clock::now()-parkedSince>=kParkedRequestLimit)) {
+        if(parkedRequest.empty()){parkedRequest.assign(bytes,bytes+n);parkedSince=std::chrono::steady_clock::now();}
+        served=false;return true;
+      }
+      if(nextReply && !parkedRequest.empty() && !sh::replyQueueHasRoom(nextReply->region())) {
+        // Waited out: drop it unrun. Later replies tell its client it was lost.
+        parkedRequest.clear();++parkedDropped;return false;
+      }
+      parkedRequest.clear();
       if(!nextReply || !nextReply->accept(r->seq())) {
         client=r->client_id();seq=r->seq();action=r->action();
         rejectRequest(out,warnedMailboxUnavailable,nextReply ? "Client mailbox did not accept the request sequence" : "Client mailbox unavailable");
@@ -8286,6 +8319,11 @@ void update(color_ostream& out, uint64_t worldEpoch, bool saving) {
       std::chrono::steady_clock::now()-batchStarted<kRequestBatchBudget);++count)
     settled=serve();
   if(!settled)return;
+  // A capture outlives its request only while its client can still fetch it.
+  if(pagedReplies.retained() && ++captureSweep>=kCaptureSweepUpdates) {
+    captureSweep=0;
+    for(const auto owner:pagedReplies.clients())if(!openMailbox(owner))pagedReplies.retire(owner);
+  }
   if(citizenRecalcPending)builderActive|=0x10;
   if(!saving && epoch && builderActive && remainingSteps)stepBuilder(out,remainingSteps);
 }

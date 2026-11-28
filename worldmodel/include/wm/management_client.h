@@ -1340,6 +1340,9 @@ class ManagementClient {
   size_t inFlight() const;
   const ManagementState* completed() const;
   void takeCompleted();
+  // Gives up on a sent request whose owner has reported it unknown. It leaves
+  // the window; a late reply to it is ignored, never matched to another request.
+  void abandon(uint64_t seq);
 
  private:
   ManagementClient();

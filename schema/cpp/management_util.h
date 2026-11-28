@@ -192,8 +192,8 @@ inline constexpr int standingCategoryCount(int category) {
 inline constexpr int standingValueMax(int category,int id) {
   return category==3 || category==4 || (category==0 && id==0)?2:category==6 && id==0?3:1;
 }
-inline constexpr uint32_t kManagementVersion = 260;
-inline constexpr const char* kManagementRegionName = "Local\\df3d_management_v260";
+inline constexpr uint32_t kManagementVersion = 261;
+inline constexpr const char* kManagementRegionName = "Local\\df3d_management_v261";
 inline constexpr uint32_t kResidentsQueryBytes = 128;
 inline constexpr uint32_t kResidentsQueryUnits = 65536;
 inline constexpr uint32_t kCreatureListEntries = 65536;

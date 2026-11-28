@@ -86,6 +86,13 @@ public:
         return std::nullopt;
     }
     size_t retained() const { return bytes_; }
+    // Clients holding captures, for retiring those whose owner has gone away.
+    std::vector<uint64_t> clients() const {
+        std::vector<uint64_t> result;
+        for(const auto& e:entries_)
+            if(std::find(result.begin(),result.end(),e.identity.client)==result.end())result.push_back(e.identity.client);
+        return result;
+    }
 };
 
 // Only a complete capture can leave this assembler. The caller still verifies

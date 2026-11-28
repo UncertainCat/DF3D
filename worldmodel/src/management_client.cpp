@@ -29,13 +29,10 @@ struct ManagementClient::Impl {
   std::vector<uint8_t> assembled;
   std::deque<Flight> flights;
   std::deque<ManagementState> completed;
-  // Revision of the last reply taken from the mailbox queue; the snapshot
-  // holding that same publication is not a second reply.
-  uint64_t queuedRevision=0;
-  bool queuedAny=false;
   bool pipelined=false;
-  // Continuations a pipelined owner requests at once: with a full window of
-  // maximal replies they still fit the mailbox queue.
+  // Reply pages a pipelined owner has requested and not yet received, over all
+  // its transfers: with a full window of maximal replies they still fit the
+  // mailbox queue.
   static constexpr uint32_t kPageWindow=12;
   void reset() { flights.clear();completed.clear();assembled.clear(); }
 };
@@ -58,7 +55,8 @@ std::unique_ptr<ManagementClient> ManagementClient::open(std::string& error,
       {m::kManagementVersion, m::kManagementCapacity, m::kManagementCommandCapacity,
        "Management bridge unavailable", "Cannot map management bridge",
        "Unexpected management capacity", "DF process ended",
-       "Cannot create management client transport"},
+       "Cannot create management client transport",
+       df3d::shm::replyRingCapacity(m::kManagementCapacity)},
       error);
   if (!i.channel)
     return {};
@@ -80,6 +78,17 @@ const ManagementState* ManagementClient::completed() const {
 }
 void ManagementClient::takeCompleted() {
   if (!impl_->completed.empty()) impl_->completed.pop_front();
+}
+void ManagementClient::abandon(uint64_t seq) {
+  auto& flights = impl_->flights;
+  for (auto it = flights.begin(); it != flights.end(); ++it)
+    if (it->seq == seq && !it->done) { flights.erase(it); break; }
+  // Replies that were only waiting behind it may leave now.
+  while (!flights.empty() && flights.front().done) {
+    auto done = std::move(*flights.front().done); flights.pop_front();
+    if (impl_->pipelined) impl_->completed.push_back(std::move(done));
+    else state_ = std::move(done);
+  }
 }
 bool ManagementClient::poll() {
 #ifdef _WIN32
@@ -131,7 +140,11 @@ bool ManagementClient::poll() {
       i.completed.push_back(std::move(done));
     }
   };
-  const auto consume=[&](const uint8_t* bytes,size_t n)->bool {
+  // `queued`: taken from the reply queue. Terminal replies and reply pages
+  // arrive only there, in the order the producer served this client. The
+  // snapshot is the latest publication, which may be several replies ahead of
+  // what was read from the queue, so it contributes non-terminal progress only.
+  const auto consume=[&](const uint8_t* bytes,size_t n,bool queued)->bool {
     flatbuffers::Verifier v(bytes, n);
     if (!v.VerifyBuffer<m::ManagementState>(nullptr)) {
       error_ = "Malformed management state";
@@ -146,6 +159,25 @@ bool ManagementClient::poll() {
       return false;
     if (broadcast && s->world_epoch() != broadcast->world_epoch())
       return false;
+    const bool carriesPage = s->stocks_page() || s->production_page() || s->display_page();
+    if (!queued && (carriesPage || s->status() != m::ManagementStatus::Pending))
+      return false;
+    bool skipped = false;
+    if (queued) {
+      // The producer answers this client's requests, continuations included,
+      // in the order they were sent. A queued reply to a later one means every
+      // earlier request still waiting was passed over: its reply, or the page
+      // it was waiting for, will never come. Its outcome is unknown.
+      for (auto& f : i.flights) {
+        if (f.done || f.transportSeq >= s->request_seq()) continue;
+        ManagementState lost;lost.worldEpoch=state_.worldEpoch;lost.requestSeq=f.seq;lost.action=f.action;
+        lost.status=ManagementStatus::Rejected;lost.replyLost=true;
+        lost.message="Management reply was lost; the outcome is unknown";
+        unknownWrite(lost,f.action);
+        f.paging=false;f.assembly.reset();f.done=std::move(lost);skipped=true;
+      }
+      if (skipped) release();
+    }
     const auto failTransfer=[&](Flight& f,const char* why) {
       ManagementState failed;failed.worldEpoch=state_.worldEpoch;failed.revision=s->revision();
       failed.requestSeq=f.seq;failed.action=f.action;failed.status=ManagementStatus::Rejected;
@@ -157,9 +189,9 @@ bool ManagementClient::poll() {
       for(auto& f:i.flights)if(f.transportSeq==seq)return &f;
       return nullptr;
     };
-    if(s->stocks_page() || s->production_page() || s->display_page()) {
+    if(carriesPage) {
       Flight* f=byTransport(s->request_seq());
-      if(!f || f->done)return false;
+      if(!f || f->done)return skipped;
       const bool production=f->action==ManagementAction::ProductionInspect ||
           f->action==ManagementAction::ProductionQueue || f->action==ManagementAction::ProductionJobEdit;
       const bool display=f->action>=ManagementAction::DisplayRead && f->action<=ManagementAction::DisplayRemove;
@@ -186,7 +218,11 @@ bool ManagementClient::poll() {
         // at one safe point; otherwise one page per request, as before.
         const uint32_t offset=f->assembly.nextOffset();
         const uint32_t missing=(part.total-offset+df3d::stocks_pages::pageBytes-1)/df3d::stocks_pages::pageBytes;
-        const uint32_t count=i.pipelined?std::min(missing,Impl::kPageWindow):1u;
+        uint32_t awaited=0;
+        for(const auto& other:i.flights)
+          if(&other!=f && other.paging && !other.done)awaited+=uint32_t(other.transportLast-other.transportSeq+1);
+        const uint32_t allowance=awaited<Impl::kPageWindow?Impl::kPageWindow-awaited:0;
+        const uint32_t count=i.pipelined?std::max(1u,std::min(missing,allowance)):1u;
         uint64_t first=0;
         for(uint32_t k=0;k<count;++k) {
           const uint32_t at=offset+k*df3d::stocks_pages::pageBytes;
@@ -226,7 +262,7 @@ bool ManagementClient::poll() {
       if(!i.pipelined && !i.flights.empty() && i.flights.front().paging)return false;
     }
     if (s->revision() == state_.revision)
-      return false;
+      return skipped;
     if (state_.worldEpoch && state_.worldEpoch != s->world_epoch()) {
       i.reset();
       catalogReady_ = false;
@@ -239,17 +275,9 @@ bool ManagementClient::poll() {
       next.requestSeq = front;
       next.status = ManagementStatus::Pending;
     } else if (front && next.status != ManagementStatus::Pending) {
-      for (auto& f : i.flights) {
+      for (auto& f : i.flights)
         if (f.seq == next.requestSeq) { answered = &f; break; }
-        // The producer answers one client in order: a later terminal reply
-        // means this earlier request was dropped without one.
-        if (f.seq > next.requestSeq || f.done || f.paging) continue;
-        ManagementState lost;lost.worldEpoch=next.worldEpoch;lost.requestSeq=f.seq;lost.action=f.action;
-        lost.status=ManagementStatus::Rejected;lost.replyLost=true;
-        lost.message="Management reply was lost; the outcome is unknown";
-        unknownWrite(lost,f.action);f.done=std::move(lost);
-      }
-      if (answered && answered->done) return false;
+      if (answered && answered->done) return skipped;
     }
     if (s->client_id() == clientId_ && next.action == ManagementAction::Catalog &&
         next.status == ManagementStatus::Ok)
@@ -265,26 +293,18 @@ bool ManagementClient::poll() {
     const auto n = i.channel->popReply(i.scratch.data(), i.scratch.size());
     if (n == SIZE_MAX) {
       error_ = "Malformed management reply queue";
+      // An entry too large to read is stepped over alone; the request it
+      // answered resolves as lost when a later reply arrives. Only a corrupt
+      // queue is abandoned as a whole.
+      if (i.channel->dropReply()) continue;
       i.channel->discardReplies();
       break;
     }
     if (!n) break;
-    flatbuffers::Verifier peek(i.scratch.data(), n);
-    if (peek.VerifyBuffer<m::ManagementState>(nullptr)) {
-      i.queuedRevision = flatbuffers::GetRoot<m::ManagementState>(i.scratch.data())->revision();
-      i.queuedAny = true;
-    }
-    changed = consume(i.scratch.data(), n) || changed;
+    changed = consume(i.scratch.data(), n, true) || changed;
   }
-  // The snapshot is the only carrier of non-terminal progress, and the
-  // fallback for a reply the queue could not hold.
   const auto n = i.channel->readReply(i.scratch.data(), i.scratch.size());
-  if (n) {
-    flatbuffers::Verifier peek(i.scratch.data(), n);
-    const bool repeated = i.queuedAny && peek.VerifyBuffer<m::ManagementState>(nullptr) &&
-        flatbuffers::GetRoot<m::ManagementState>(i.scratch.data())->revision() == i.queuedRevision;
-    if (!repeated) changed = consume(i.scratch.data(), n) || changed;
-  }
+  if (n) changed = consume(i.scratch.data(), n, false) || changed;
   return changed;
 #else
   return false;

@@ -54,6 +54,14 @@ TEST_CASE("a safe point serves queued reads together and stops at the first barr
     CHECK_FALSE(continueBatch(1,16,true,false,false,2048,false));
 }
 
+TEST_CASE("a request waits unrun while its client has no room for the reply") {
+    using df3d_builder::mustPark;
+    CHECK_FALSE(mustPark(true,false));   // room: run it
+    CHECK(mustPark(false,false));        // no room: keep it at the head, unrun
+    CHECK_FALSE(mustPark(false,true));   // waited out: the caller drops it unrun
+    CHECK_FALSE(mustPark(true,true));    // room appeared at the limit: run it
+}
+
 TEST_CASE("glyph cursor advances only after an acknowledged ring publication") {
     namespace gc = df3d_glyph_cursor;
     size_t sent = 3;

@@ -17,6 +17,8 @@ public:
     const char* capacityMismatch;
     const char* ownerEnded;
     const char* transportFailed;
+    // Reply queue of each client mailbox; only pipelined channels have one.
+    uint32_t replyQueue = df3d::shm::kNoReplyQueue;
   };
 
   RequestChannel() = default;
@@ -61,7 +63,7 @@ public:
       error = config.ownerEnded; return {};
     }
     c.reply_ = df3d::shm::ClientMailbox::create(name, c.generation_,
-        config.version, config.snapshotCapacity);
+        config.version, config.snapshotCapacity, config.replyQueue);
     if (!c.reply_ || !c.writer_.open(name, c.generation_)) {
       error = config.transportFailed; return {};
     }
@@ -92,6 +94,8 @@ public:
   size_t popReply(uint8_t* bytes, size_t capacity) {
     return df3d::shm::popCommand(reply_->region(), bytes, capacity);
   }
+  // Steps over one well-formed reply too large to pop; false when corrupt.
+  bool dropReply() { return df3d::shm::dropCommand(reply_->region()); }
   void discardReplies() {
     auto* region = reply_->region();
     df3d::shm::atomicStoreRelease(&region->cmdTail, df3d::shm::atomicLoadAcquire(&region->cmdHead));

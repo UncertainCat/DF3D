@@ -192,8 +192,8 @@ inline constexpr int standingCategoryCount(int category) {
 inline constexpr int standingValueMax(int category,int id) {
   return category==3 || category==4 || (category==0 && id==0)?2:category==6 && id==0?3:1;
 }
-inline constexpr uint32_t kManagementVersion = 261;
-inline constexpr const char* kManagementRegionName = "Local\\df3d_management_v261";
+inline constexpr uint32_t kManagementVersion = 262;
+inline constexpr const char* kManagementRegionName = "Local\\df3d_management_v262";
 inline constexpr uint32_t kResidentsQueryBytes = 128;
 inline constexpr uint32_t kResidentsQueryUnits = 65536;
 inline constexpr uint32_t kCreatureListEntries = 65536;
@@ -499,6 +499,47 @@ inline constexpr bool runtimeManagementAction(ManagementAction action) {
       !(action >= ManagementAction::StocksOpen && action <= ManagementAction::StocksClose) &&
       !(action >= ManagementAction::AppointmentsOpen && action <= ManagementAction::AppointmentsBack) &&
       !(action >= ManagementAction::KitchenOpen && action <= ManagementAction::KitchenClose);
+}
+// Actions that can change the game. The producer uses this to decide whether a
+// failure it cannot explain may have followed a write (an unknown outcome); the
+// viewer's generated contract (tools/generate_management_contract.py) carries
+// the same list, and the generated checks hold the two together.
+inline constexpr bool mutatingManagementAction(ManagementAction action) {
+  switch (action) {
+    case ManagementAction::Place: case ManagementAction::Remove: case ManagementAction::RemoveConstruction:
+    case ManagementAction::AreaCreate: case ManagementAction::AreaUpdate: case ManagementAction::AreaDelete:
+    case ManagementAction::AreaLink:
+    case ManagementAction::ProductionQueue: case ManagementAction::ProductionJobEdit: case ManagementAction::FarmEdit:
+    case ManagementAction::WorkOrderCreate: case ManagementAction::WorkOrderUpdate:
+    case ManagementAction::WorkOrderDelete: case ManagementAction::WorkOrderCondition:
+    case ManagementAction::WorkDetailMembership: case ManagementAction::WorkDetailMode:
+    case ManagementAction::WorkDetailCreate: case ManagementAction::WorkDetailDelete:
+    case ManagementAction::WorkDetailEdit: case ManagementAction::CitizenWorkScope:
+    case ManagementAction::DismissAlert:
+    case ManagementAction::TradeUpdate: case ManagementAction::TradeBring:
+    case ManagementAction::CreatureHeaderEdit: case ManagementAction::CreatureExpelApply:
+    case ManagementAction::CreatureWorkshopRemove: case ManagementAction::CreatureLocationRemove:
+    case ManagementAction::CreatureAnimalEdit: case ManagementAction::ResidentsSpecialize:
+    case ManagementAction::JobSettingsApply: case ManagementAction::WorkDetailSettingsToggle:
+    case ManagementAction::StandingOrdersSet: case ManagementAction::HunterAmmunitionApply:
+    case ManagementAction::ChoresApply: case ManagementAction::KitchenApply: case ManagementAction::StoneUseApply:
+    case ManagementAction::StocksGroupApply: case ManagementAction::StocksItemApply:
+    case ManagementAction::TasksApply: case ManagementAction::PlacesApply:
+    case ManagementAction::NoblesCommit: case ManagementAction::NoblesAccounting:
+    case ManagementAction::NoblesSymbolsApply: case ManagementAction::NoblesSymbolNameEdit:
+    case ManagementAction::NoblesSymbolsContinue: case ManagementAction::NoblesSymbolsRetire:
+    case ManagementAction::JusticeConvict: case ManagementAction::JusticeInterrogate:
+    case ManagementAction::SelectionArtApply: case ManagementAction::DepotGoodsCommit:
+    case ManagementAction::TradeSessionOpen: case ManagementAction::TradeSessionClose:
+    case ManagementAction::TradeDraftApply: case ManagementAction::TradeSessionExchange:
+    case ManagementAction::TradeSessionDismiss: case ManagementAction::TradeSessionGift:
+    case ManagementAction::TradeSessionSeize:
+    case ManagementAction::DisplayCommit: case ManagementAction::DisplayRemove:
+    case ManagementAction::PetActionApply: case ManagementAction::PetTrainerApply:
+      return true;
+    default:
+      return false;
+  }
 }
 inline bool validStocksKey(const StocksGroupKey* key) {return key && key->type()>=0 && key->type()<93 && key->subtype()>=-1 && key->subcat1()>=-1 && key->subcat2()>=-1;}
 inline bool validStoneRestrictions(const flatbuffers::Vector<uint8_t>* flags) {
@@ -1360,6 +1401,10 @@ inline std::optional<std::string> validateConstructionRequest(const Construction
        w->condition_index() < -1 || w->condition_index()>63 || w->compare() < -1 || w->compare()>5 ||
        w->threshold() < -1 || w->item_type() < -1 || w->target_order() < -1 || w->dependency() < -1 || w->dependency()>1 ||
        w->candidate_kind()>5 || (w->recipe() && w->recipe()->size()>128) || (w->query() && w->query()->size()>(r.action()==ManagementAction::WorkOrderCatalog && w->workshop_id()>=0?76:64))) return "invalid work order request";
+    // A work-order edit names a workshop or the global list (-2). The
+    // unscoped -1 has no edit path in the producer.
+    if(w->workshop_id()==-1 && r.action()>=ManagementAction::WorkOrderCreate && r.action()<=ManagementAction::WorkOrderCondition)
+      return "work order edit requires a workshop or the global scope";
     if(w->move() < -1 || w->move()>1 || w->expected_list_revision()>INT64_MAX ||
        w->expected_neighbor() < -1 || w->input_index() < -1 || w->item_subtype() < -1 ||
        w->mat_type() < -1 || w->mat_index() < -1 || w->group_type() < -1 ||
@@ -1700,6 +1745,7 @@ inline std::optional<std::string> validateManagementState(const ManagementState&
       s.status() < ManagementStatus::Idle || s.status() > ManagementStatus::Rejected)
     return "invalid management enum";
   if (s.message() && s.message()->size() > 8192) return "message too long";
+  if (s.outcome_unknown() && s.status() != ManagementStatus::Rejected) return "unknown outcome requires a rejected status";
   if(const auto* page=s.display_page()) {
     if((s.action()!=ManagementAction::DisplayRead && s.action()!=ManagementAction::DisplayCommit && s.action()!=ManagementAction::DisplayRemove) ||
        s.status()!=ManagementStatus::Pending || !s.world_epoch() || !s.client_id() || !page->request_seq() || page->request_seq()>s.request_seq() ||

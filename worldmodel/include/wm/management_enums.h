@@ -984,4 +984,70 @@ constexpr const char* managementDomain(ManagementAction action) {
   default: return "";
   }
 }
+constexpr bool isMutationAction(ManagementAction action) {
+  switch (action) {
+  case ManagementAction::Place: return true;
+  case ManagementAction::Remove: return true;
+  case ManagementAction::RemoveConstruction: return true;
+  case ManagementAction::AreaCreate: return true;
+  case ManagementAction::AreaUpdate: return true;
+  case ManagementAction::AreaDelete: return true;
+  case ManagementAction::AreaLink: return true;
+  case ManagementAction::ProductionQueue: return true;
+  case ManagementAction::ProductionJobEdit: return true;
+  case ManagementAction::FarmEdit: return true;
+  case ManagementAction::WorkOrderCreate: return true;
+  case ManagementAction::WorkOrderUpdate: return true;
+  case ManagementAction::WorkOrderDelete: return true;
+  case ManagementAction::WorkOrderCondition: return true;
+  case ManagementAction::WorkDetailMembership: return true;
+  case ManagementAction::WorkDetailMode: return true;
+  case ManagementAction::TradeUpdate: return true;
+  case ManagementAction::TradeBring: return true;
+  case ManagementAction::WorkDetailCreate: return true;
+  case ManagementAction::WorkDetailDelete: return true;
+  case ManagementAction::WorkDetailEdit: return true;
+  case ManagementAction::CitizenWorkScope: return true;
+  case ManagementAction::DismissAlert: return true;
+  case ManagementAction::CreatureHeaderEdit: return true;
+  case ManagementAction::CreatureExpelApply: return true;
+  case ManagementAction::CreatureWorkshopRemove: return true;
+  case ManagementAction::CreatureLocationRemove: return true;
+  case ManagementAction::CreatureAnimalEdit: return true;
+  case ManagementAction::ResidentsSpecialize: return true;
+  case ManagementAction::JobSettingsApply: return true;
+  case ManagementAction::WorkDetailSettingsToggle: return true;
+  case ManagementAction::StandingOrdersSet: return true;
+  case ManagementAction::HunterAmmunitionApply: return true;
+  case ManagementAction::ChoresApply: return true;
+  case ManagementAction::KitchenApply: return true;
+  case ManagementAction::StoneUseApply: return true;
+  case ManagementAction::StocksGroupApply: return true;
+  case ManagementAction::StocksItemApply: return true;
+  case ManagementAction::TasksApply: return true;
+  case ManagementAction::PlacesApply: return true;
+  case ManagementAction::NoblesCommit: return true;
+  case ManagementAction::NoblesAccounting: return true;
+  case ManagementAction::NoblesSymbolsApply: return true;
+  case ManagementAction::NoblesSymbolNameEdit: return true;
+  case ManagementAction::NoblesSymbolsContinue: return true;
+  case ManagementAction::NoblesSymbolsRetire: return true;
+  case ManagementAction::JusticeConvict: return true;
+  case ManagementAction::JusticeInterrogate: return true;
+  case ManagementAction::SelectionArtApply: return true;
+  case ManagementAction::DepotGoodsCommit: return true;
+  case ManagementAction::TradeSessionOpen: return true;
+  case ManagementAction::TradeSessionClose: return true;
+  case ManagementAction::TradeDraftApply: return true;
+  case ManagementAction::TradeSessionExchange: return true;
+  case ManagementAction::TradeSessionDismiss: return true;
+  case ManagementAction::TradeSessionGift: return true;
+  case ManagementAction::TradeSessionSeize: return true;
+  case ManagementAction::DisplayCommit: return true;
+  case ManagementAction::DisplayRemove: return true;
+  case ManagementAction::PetActionApply: return true;
+  case ManagementAction::PetTrainerApply: return true;
+  default: return false;
+  }
+}
 } // namespace wm

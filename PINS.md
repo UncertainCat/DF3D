@@ -18,10 +18,14 @@ and refuses other installs. Keep the Steam client from auto-updating DF while wo
 this pin.
 
 Bridge adapters that call or mirror native DF routines (`bridge/plugin/*_native.h`,
-`*_native.cpp`) each verify the executable before use: the PE timestamp, the image size and,
-where a routine is called, an FNV-1a hash of the routine's bytes. These addresses and hashes are
-valid for this build only. Moving the game pin means re-deriving and re-verifying every one of
-them; an adapter whose check fails reports its feature unavailable rather than calling into DF.
+`*_native.cpp`) each gate their own use. An adapter compares FNV-1a hashes of the bytes of
+routines it calls (and of tables and literals it reads) with constants recorded for this build.
+About a dozen root adapters also check the executable's PE timestamp and image size, and the
+adapters that chain from one of them inherit that check; the others rely on the routine hashes
+alone. A few called routines are not hashed on the path that calls them; `ENGINEERING.md`
+(Known problems) lists them. These addresses and hashes are valid for this build only. Moving
+the game pin means re-deriving and re-verifying every one of them; an adapter whose check fails
+reports its feature unavailable rather than calling into DF.
 
 ## Bridge stack
 
@@ -43,7 +47,7 @@ peer with a different version; there is no negotiation and no backward compatibi
 | Snapshot shared-memory layout | 6 | `kLayoutVersion` in `schema/cpp/shm_layout.h` |
 | Resident terrain grid layout | 6 | `kTerrainLayoutVersion` in `schema/cpp/shm_layout.h` |
 | Session | 12 | `kSessionVersion` in `schema/cpp/session_util.h` |
-| Management protocol | 261 | `kManagementVersion` and `kManagementRegionName` in `schema/cpp/management_util.h`; `schema_version` defaults in `schema/mirror.fbs` |
+| Management protocol | 262 | `kManagementVersion` and `kManagementRegionName` in `schema/cpp/management_util.h`; `schema_version` defaults in `schema/mirror.fbs` |
 
 Rules for changing a version:
 

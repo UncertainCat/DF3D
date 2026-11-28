@@ -118,8 +118,12 @@ def outputs():
     cpp += "constexpr const char* managementDomain(ManagementAction action) {\n  switch (action) {\n"
     for domain, names in domains.items():
         cpp += "".join(f'  case ManagementAction::{n}: return "{domain}";\n' for n in actions if n in names)
-    cpp += '  default: return "";\n  }\n}\n} // namespace wm\n'
+    cpp += '  default: return "";\n  }\n}\n'
+    cpp += "constexpr bool isMutationAction(ManagementAction action) {\n  switch (action) {\n"
+    cpp += "".join(f"  case ManagementAction::{n}: return true;\n" for n in actions if n in mutations)
+    cpp += "  default: return false;\n  }\n}\n} // namespace wm\n"
     checks += "".join(f"static_assert(wm::isRuntimeAction(wm::ManagementAction::{n}) == df3d::mirror::runtimeManagementAction(df3d::mirror::ManagementAction::{n}));\n" for n in actions)
+    checks += "".join(f"static_assert(wm::isMutationAction(wm::ManagementAction::{n}) == df3d::mirror::mutatingManagementAction(df3d::mirror::ManagementAction::{n}));\n" for n in actions)
     gd += "\nstatic func domain_of(action: int) -> String:\n\tmatch action:\n"
     for domain, names in domains.items():
         gd += "\t\t" + ", ".join("ManagementAction." + n for n in actions if n in names) + f': return "{domain}"\n'

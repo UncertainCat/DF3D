@@ -137,6 +137,7 @@ bool ManagementClient::poll() {
       if(!i.pipelined){state_=std::move(done);continue;}
       state_={};state_.worldEpoch=done.worldEpoch;state_.revision=done.revision;state_.requestSeq=done.requestSeq;
       state_.action=done.action;state_.status=done.status;state_.message=done.message;
+      state_.replyLost=done.replyLost;state_.outcomeUnknown=done.outcomeUnknown;
       i.completed.push_back(std::move(done));
     }
   };
@@ -178,9 +179,14 @@ bool ManagementClient::poll() {
       }
       if (skipped) release();
     }
+    // The producer publishes a reply page only after it ran the request, so a
+    // transfer that fails has an unknown outcome, never a definite rejection.
+    // Like a lost reply it carries no producer revision: the page or assembled
+    // buffer that failed is not evidence of one.
     const auto failTransfer=[&](Flight& f,const char* why) {
-      ManagementState failed;failed.worldEpoch=state_.worldEpoch;failed.revision=s->revision();
+      ManagementState failed;failed.worldEpoch=state_.worldEpoch;
       failed.requestSeq=f.seq;failed.action=f.action;failed.status=ManagementStatus::Rejected;
+      failed.replyLost=true;failed.message=why;
       unknownWrite(failed,f.action);
       error_=why;f.paging=false;f.assembly.reset();i.assembled.clear();
       f.done=std::move(failed);release();return true;

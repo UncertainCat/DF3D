@@ -9,6 +9,7 @@ const S = Contract.ManagementStatus
 const TasksState = preload("res://scripts/tasks_state.gd")
 const Header = preload("res://scripts/building_header_state.gd")
 const Contents = preload("res://scripts/building_contents_state.gd")
+const Graph = preload("res://scripts/justice_graph_state.gd")
 var failures := 0
 
 # The transport and producer as the service sees them. One request in flight,
@@ -30,7 +31,10 @@ class SerialWorld:
 	var silent := {}
 	var unanswered: Array = []
 	# Optional domain payload for a served request: (domain, request) -> Dictionary.
+	# Its keys replace the reply's own, so it may also set status or message.
 	var payload := Callable()
+	# The transport's reason carried by a lost reply, when not empty.
+	var lost_message := ""
 	func reconnect_management(): pass
 	func session_generation(): return generation
 	func is_live(): return true
@@ -67,10 +71,11 @@ class SerialWorld:
 				unanswered.append(job); continue
 			for lost in unanswered:
 				replies.append({"transport_alive":true,"world_epoch":epoch,"revision":0,"request_seq":lost.sequence,"action":lost.request.action,"status":S.Rejected,"lost":true})
+				if not lost_message.is_empty(): replies.back()["message"] = lost_message
 			unanswered.clear()
 			revision += 1
 			var reply := {"transport_alive":true,"world_epoch":epoch,"revision":revision,"request_seq":job.sequence,"action":job.request.action,"status":S.Ok,"name":job.request.get("name","")}
-			if payload.is_valid(): reply.merge(payload.call(job.domain, job.request))
+			if payload.is_valid(): reply.merge(payload.call(job.domain, job.request), true)
 			replies.append(reply)
 			if job.request.action == A.Catalog: catalog = true
 			if Contract.is_mutation(job.request.action): break
@@ -456,7 +461,193 @@ func test_prediction_is_not_adopted_across_a_change() -> void:
 	check(world.updates.back() == ["c","z"], "plain adoption regressed: %s" % [world.updates])
 	service.free()
 
+func test_bridge_reports_unknown_outcome() -> void:
+	var world := PipelinedWorld.new()
+	var uncertain := func(_domain, request): return {"status":S.Rejected,"outcome_unknown":true,"message":"fixture bridge reason"} if request.name in ["w","r"] else {}
+	world.payload = uncertain
+	var service := Service.new(); service.configure(world)
+	var results := {}
+	var published := {}
+	service.completed.connect(func(ticket, _result): published[ticket] = published.get(ticket, 0) + 1)
+	var continued: Array = []
+	var note := func(_ticket, result, sent): results[sent.name] = result
+	var changed := service.submit("construction", write("w"), func(ticket, result, sent):
+		results[sent.name] = result
+		continued.append(service.submit_continuation(ticket, "construction", write("c"), Callable())))
+	service.submit("construction", write("q"), note)
+	var reading := service.submit("construction", read("r"), note)
+	settle(service, world, func(): return results.size() == 3)
+	for i in 4: frame(service, world)
+	var w: Dictionary = results.get("w", {})
+	check(w.get("status") == S.Rejected and w.get("outcome") == "unknown" and w.get("message") == "fixture bridge reason" and published.get(changed) == 1, "a change the bridge could not confirm was not published once as unknown: %s" % [w])
+	check(continued == [0], "an unconfirmed change authorized a continuation")
+	var retained: Dictionary = service.last_detached_mutation("construction")
+	check(retained.get("ticket") == changed and retained.get("result", {}).get("outcome") == "unknown", "the unconfirmed change is missing from recovery outcomes")
+	check(world.updates == [["w"],["q"],["r"]] and world.sequence == 3, "an unconfirmed change was re-sent or blocked the queue: %s" % [world.updates])
+	check(results.q.status == S.Ok and results.r.get("outcome") == "unknown" and service.result(reading).get("outcome") == "unknown", "a read the bridge could not confirm is not unknown")
+	service.free()
+	# A lost reply passes the transport's reason through beside the usual result.
+	for reason in ["", "fixture transport reason"]:
+		world = PipelinedWorld.new(); world.lost_message = reason
+		service = Service.new(); service.configure(world)
+		results.clear()
+		for name in ["a","b"]: service.submit("construction", read(name), note)
+		world.silent[1] = true
+		settle(service, world, func(): return results.size() == 2)
+		var a: Dictionary = results.get("a", {})
+		check(a.get("outcome") == "unknown" and a.get("message") == "The result is unknown; it will not be retried automatically" and a.get("reason", "") == reason and a.has("reason") == not reason.is_empty(), "lost reply reason was not passed through: %s" % [a])
+		service.free()
+	# A prediction the bridge answers as unknown is discarded, never adopted.
+	world = PipelinedWorld.new()
+	var served := [0]
+	world.payload = func(_domain, request):
+		if request.name != "p": return {}
+		served[0] += 1
+		return {"status":S.Rejected,"outcome_unknown":true,"message":"fixture bridge reason"} if served[0] == 1 else {}
+	service = Service.new(); service.configure(world)
+	results.clear()
+	var signalled: Array = []
+	service.completed.connect(func(ticket, _result): signalled.append(ticket))
+	var first := service.submit("construction", read("a"), note)
+	service.read_ahead("construction", [read("p")])
+	var later := service.submit("construction", read("b"), func(_t, _r, _s): service.submit("construction", read("p"), note))
+	settle(service, world, func(): return results.has("p"))
+	check(world.updates == [["a","p","b"],["p"]] and results.p.status == S.Ok and results.p.get("outcome", "") != "unknown", "an unknown prediction was adopted: %s" % [world.updates])
+	check(signalled.size() == 3 and signalled[0] == first and signalled[1] == later and service._requests.is_empty(), "an unknown prediction left a result or ticket")
+	service.free()
+
+# A panel as most are written: it reads `a`, predicts the reads that follow,
+# and asks for each from the previous receipt.
+func open_chain(service, names: Array, done: Array) -> int:
+	var step: Array = [null]
+	step[0] = func(index: int):
+		var ticket: int = service.submit("construction", read(names[index]), func(_t, result, _s):
+			done.append(result.name)
+			if index + 1 < names.size(): step[0].call(index + 1))
+		if index == 0:
+			var rest: Array = []
+			for name in names.slice(1): rest.append(read(name))
+			service.read_ahead("construction", rest)
+		return ticket
+	return step[0].call(0)
+
+func test_reopen_in_one_frame() -> void:
+	var names := ["a","b","c","d"]
+	# [first open before closing: 0 queued, 1 sent, 2 sent and served; serial
+	# round trips, pipelined round trips, pipelined requests]. A sent prediction
+	# may be answered before the reopened request is even sent, and is then
+	# discarded unclaimed, so the reopened panel predicts its reads again:
+	# extra reads inside a window instead of a round trip for each of them.
+	for case in [[0,4,1,4],[1,5,1,8],[2,5,2,8]]:
+		var trips := {}
+		for pipelined in [false, true]:
+			var world = PipelinedWorld.new() if pipelined else SerialWorld.new()
+			var service := Service.new(); service.configure(world)
+			var closed: Array = []
+			var done: Array = []
+			var first := open_chain(service, names, closed)
+			if case[0] == 1: service.poll()
+			if case[0] == 2: frame(service, world)
+			service.detach(first)
+			open_chain(service, names, done)
+			settle(service, world, func(): return done.size() == names.size())
+			for i in 3: frame(service, world)
+			trips[pipelined] = world.updates.size()
+			check(done == names and closed.is_empty(), "reopen delivered %s, closed panel saw %s" % [done, closed])
+			check(world.updates.size() == (case[2] if pipelined else case[1]), "open-close-reopen (sent %s, pipelined %s) took %d round trips: %s" % [case[0], pipelined, world.updates.size(), world.updates])
+			if pipelined: check(world.sequence == case[3], "open-close-reopen asked DF %d times" % world.sequence)
+			check(service._requests.is_empty() and service._queue.is_empty(), "open-close-reopen left tickets behind")
+			service.free()
+		check(trips[true] <= trips[false], "open-close-reopen costs more round trips than the serial channel")
+	# Closing withdraws the panel's unsent predictions: DF never serves them.
+	var world := PipelinedWorld.new(); var service := Service.new(); service.configure(world)
+	var closed: Array = []
+	service.detach(open_chain(service, names, closed))
+	for i in 3: frame(service, world)
+	check(world.sequence == 0 and world.updates.is_empty() and service._requests.is_empty() and closed.is_empty(), "a closed panel's predictions reached DF: %s" % [world.updates])
+	# A prediction another reader took over is no longer its first owner's to withdraw.
+	var seen: Array = []
+	var owner := service.submit("construction", read("a"), Callable())
+	service.read_ahead("construction", [read("b"), read("c")])
+	var reader := service.submit("construction", read("b"), func(_t, result, _s): seen.append(result.name))
+	service.detach(owner)
+	settle(service, world, func(): return not seen.is_empty())
+	check(seen == ["b"] and world.updates == [["b","c"]] and service.result(reader).status == S.Ok, "an adopted prediction was withdrawn with its first owner: %s" % [world.updates])
+	# The rest of that list passes to the reader that took it over.
+	var holder := service.submit("construction", read("x"), Callable())
+	service.read_ahead("construction", [read("y"), read("z")])
+	var adopter := service.submit("construction", read("y"), Callable())
+	service.detach(holder); service.detach(adopter)
+	for i in 3: frame(service, world)
+	check(world.updates.size() == 1 and world.sequence == 2 and service._requests.is_empty(), "the adopter's inherited predictions outlived it: %s" % [world.updates])
+	service.free()
+
+func test_short_page_drops_fixed_step_predictions() -> void:
+	var world := PipelinedWorld.new()
+	var total := 600
+	# Offsets in the order DF served them, which is send order here.
+	var offsets: Array = []
+	# The bridge cuts the page at offset 64 short on its byte budget.
+	world.payload = func(_domain, request):
+		offsets.append(request.offset)
+		var reply := tasks_page(request, total)
+		if request.offset == 64: reply.tasks.rows = reply.tasks.rows.slice(0, 20)
+		return reply
+	var before_short := [-1]
+	var service := Service.new(); service.configure(world)
+	service.completed.connect(func(_ticket, result):
+		if result.get("tasks", {}).get("offset") == 64: before_short[0] = world.sequence)
+	var state := TasksState.new(); state.configure(service); state.open()
+	settle(service, world, func(): return state.phase != TasksState.Phase.Reading)
+	check(state.phase == TasksState.Phase.Ready and state.rows.size() == total, "a list with a short page did not populate: %d rows" % state.rows.size())
+	check(state.rows.map(func(row): return row.job_id) == range(total), "rows were not read exactly once in order")
+	# Real pages: 0, 32, 64 (20 rows), then 84 + 32k up to 596: twenty pages.
+	# The six fixed-step predictions 96..256 travelled with page 32 and are
+	# discarded; 288 was still queued when the short page arrived and is withdrawn.
+	var real: Array = [0, 32, 64]
+	for offset in range(84, total, 32): real.append(offset)
+	check(world.sequence == offsets.size() and before_short[0] == 9, "short page arrived after %d of %d requests" % [before_short[0], offsets.size()])
+	check(offsets.slice(before_short[0]) == real.slice(3) and offsets.size() == real.size() + 6, "requests after the short page were not the real cursor's pages: %s" % [offsets])
+	check(not offsets.has(288) and service._requests.is_empty(), "a stale fixed-step prediction reached DF")
+	state.dispose(); service.free()
+
+func graph_payload(_domain: String, request: Dictionary) -> Dictionary:
+	var counts := [40, 3, 1, 40]
+	var kind: int = request.graph_kind
+	var data := {"kind":kind,"actor_count":counts[0],"organization_count":counts[1],"plot_count":counts[2],"node_count":counts[3],"actors":[],"organizations":[],"plots":[],"nodes":[]}
+	var firsts := [0, 20, 30]
+	for index in range(request.offset, mini(counts[kind - 1], request.offset + request.limit)):
+		match kind:
+			1: data.actors.append({"historical_figure":index,"identity":-1,"name":"fixture","aliases":[],"principal_organization":0,"organizations":[],"plots":[0]})
+			2: data.organizations.append({"name":"fixture","principal_actor":index,"first_node":firsts[index],"node_count":[20,10,10][index]})
+			3: data.plots.append({"agreement":11,"master":0,"name":"fixture"})
+			4:
+				var organization := 0 if index < 20 else (1 if index < 30 else 2)
+				data.nodes.append({"organization":organization,"actor":index,"parent":-1 if index == firsts[organization] else firsts[organization]})
+	return {"justice":{"outcome":Contract.JusticeOutcome.None,"tab":5,"list_revision":33,"offset":request.offset,"total":counts[kind - 1],"graph":data}}
+
+func test_graph_kinds_share_a_window() -> void:
+	# [pipelined, round trips, frames]. Each kind used to start only from the
+	# previous kind's last receipt: five round trips on the pipelined channel.
+	var graphs := {}
+	for case in [[false,6,7],[true,2,3]]:
+		var world = PipelinedWorld.new() if case[0] else SerialWorld.new()
+		world.payload = graph_payload
+		var service := Service.new(); service.configure(world)
+		var graph := Graph.new(); graph.configure(service); graph.open()
+		var frames := settle(service, world, func(): return graph.phase != Graph.Phase.Reading)
+		check(graph.phase == Graph.Phase.Ready and graph.graph.actors.size() == 40 and graph.graph.nodes.size() == 40, "graph did not assemble (pipelined %s)" % case[0])
+		check(world.updates.size() == case[1] and frames == case[2] and world.sequence == 6, "graph read (pipelined %s): expected %d round trips in %d frames, took %d in %d with %d requests: %s" % [case[0], case[1], case[2], world.updates.size(), frames, world.sequence, world.updates])
+		check(service._requests.is_empty() and service._queue.is_empty(), "graph read left tickets behind")
+		graphs[case[0]] = graph.graph.duplicate(true)
+		graph.dispose(); service.free()
+	check(graphs[true] == graphs[false], "the graph assembled differently over the pipelined channel")
+
 func run() -> void:
+	test_bridge_reports_unknown_outcome()
+	test_reopen_in_one_frame()
+	test_short_page_drops_fixed_step_predictions()
+	test_graph_kinds_share_a_window()
 	test_prediction_is_not_adopted_across_a_change()
 	test_sheet_open_round_trips()
 	test_orphaned_reply_does_not_block_later_ones()

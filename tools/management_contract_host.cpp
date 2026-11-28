@@ -977,7 +977,10 @@ int main(int argc,char** argv) {
       state.add_request_seq(request?request->seq():0);state.add_action(request?request->action():m::ManagementAction::Catalog);
       state.add_creature_knowledge(knowledge);
       const bool citizenUnknown=request && request->action()==m::ManagementAction::WorkDetailEdit && request->citizen()->name()->str()=="UnknownMarker";
-      state.add_status((missing || knowledgeRejected || citizenUnknown || standingUnknown || hunterUnknown || choresUnknown || kitchenUnknown || stoneUnknown || stocksUnknown)?m::ManagementStatus::Rejected:m::ManagementStatus::Ok);state.add_message(text);
+      // The producer's own unknown outcome: a rejection whose request may have applied.
+      const bool bridgeUnknown=request && request->action()==m::ManagementAction::WorkDetailEdit && request->citizen()->name()->str()=="BridgeUnknownMarker";
+      state.add_outcome_unknown(bridgeUnknown);
+      state.add_status((missing || knowledgeRejected || citizenUnknown || bridgeUnknown || standingUnknown || hunterUnknown || choresUnknown || kitchenUnknown || stoneUnknown || stocksUnknown)?m::ManagementStatus::Rejected:m::ManagementStatus::Ok);state.add_message(text);
       state.add_building_id(2147483000);state.add_build_stage(-1);state.add_max_stage(-1);state.add_area(areas);
       auto finished=state.Finish();b.Finish(finished);
       const auto* value=flatbuffers::GetRoot<m::ManagementState>(b.GetBufferPointer());
@@ -1007,7 +1010,7 @@ int main(int argc,char** argv) {
         A::AgreementList,A::AgreementList,A::AgreementList,A::AgreementList,A::AgreementList,
         A::AgreementInspect,A::AgreementInspect,A::AgreementInspect,A::AgreementList,
         A::AgreementList,A::AgreementList,A::AgreementInspect,
-        A::WorkDetailCreate,A::WorkDetailDelete,A::WorkDetailEdit,A::WorkDetailEdit,A::WorkDetailEdit,A::CitizenWorkScope,A::WorkDetailEdit,
+        A::WorkDetailCreate,A::WorkDetailDelete,A::WorkDetailEdit,A::WorkDetailEdit,A::WorkDetailEdit,A::CitizenWorkScope,A::WorkDetailEdit,A::WorkDetailEdit,
         A::AreaCreate,A::AreaUpdate,A::AreaUpdate,
         A::AreaInspect,A::AreaUpdate,A::AreaUpdate,A::AreaUpdate,A::AreaCreate,A::AreaInspect,
         A::AreaUpdate,A::AreaUpdate,A::AreaUpdate,A::AreaInspect,A::AreaUpdate,A::AreaUpdate,
@@ -1035,7 +1038,7 @@ int main(int argc,char** argv) {
           const auto* c=r->citizen();require(c && c->expected_revision()==INT64_MAX,"work detail revision boundary");
           if(r->action()==A::WorkDetailEdit) {
             require(c->edit()>=1 && c->edit()<=3,"work detail edit selector");
-            require(c->name()->str()==(c->edit()==1?"MinersX":"") || (c->edit()==1 && c->name()->str()=="UnknownMarker"),"rename payload");
+            require(c->name()->str()==(c->edit()==1?"MinersX":"") || (c->edit()==1 && (c->name()->str()=="UnknownMarker" || c->name()->str()=="BridgeUnknownMarker")),"rename payload");
             require(c->labors()->size()==(c->edit()==2?1:0),"labor payload");
             if(c->edit()==2)require(c->labors()->Get(0)==1,"labor identity");
           }

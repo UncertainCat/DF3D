@@ -1283,6 +1283,7 @@ local function native_operation(r)
   if a.kind==0 and created.paint_noop==true and created.building_id==-1 then
    return finish{ok=true,message='',areas={},building_id=-1}
   end
+  r.mark_write()
   local b=df.building.find(created.building_id)
   if not b or kind(b)~=a.kind then return reject('Created area could not be observed; inspect before retrying') end
   -- The native helper has transferred ownership to DF. Initialization is one
@@ -1383,6 +1384,7 @@ local function native_operation(r)
   -- Save reply geometry before native destruction; neither this handler nor
   -- its native helper may read the building after deconstruct returns.
   local removed,problem=invoke(r.remove_area,0,b)
+  if removed then r.mark_write() end
   clear_lists()
   if not removed then return reject(problem) end
   return finish{ok=true,message='Native area removed',building_id=a.id,
@@ -1413,6 +1415,7 @@ local function native_operation(r)
    changed,problem=invoke(r.create_location,0,b,site,a.location_kind,default(a,'profession',-1),
     default(a,'deity_kind',-1),default(a,'deity_id',-1),adjective,noun)
   end
+  if changed then r.mark_write() end
   -- A native recategorization error can follow published relationships. Clear
   -- estimates on every attempted native edit, and never replay a failed call.
   clear_lists()
@@ -1429,6 +1432,7 @@ local function native_operation(r)
   -- Native routines prepare owned settings before atomically publishing them.
   -- Their synchronous work is separate from the paginated read budget.
   local changed,problem,unknown=invoke(r.settings_preset,reply_reserve,b,a.preset)
+  if changed then r.mark_write() end
   if changed or unknown then clear_lists() end
   if not changed then return reject(problem) end
   local after,why=observe(b,false)
@@ -1446,6 +1450,7 @@ local function native_operation(r)
    if category==0 then return reject('Unknown stockpile settings list or row') end
   end
   local changed,problem,unknown=invoke(r.settings_header,reply_reserve,b,category,a.value==2)
+  if changed then r.mark_write() end
   if changed or unknown then clear_lists() end
   if not changed then return reject(problem) end
   local after,why=observe(b,false)
@@ -1492,6 +1497,7 @@ local function native_operation(r)
    for _,entry in ipairs(plan.entries) do
     remaining=remaining-entry.cost
     local changed,reason,unknown=invoke(r.settings_fill,reply_reserve+remaining,b,entry.field,entry.members,entry.allowed,a.value==2)
+    if changed then r.mark_write() end
     if changed or unknown then clear_lists() end
     if not changed then
      if wrote then reason=reason..'; earlier filters changed; inspect before retrying' end
@@ -1532,6 +1538,7 @@ local function native_operation(r)
   else target=df.unit.find(a.unit_id);callback=r.assign_unit end
   if not target then return reject(is_item and 'Item no longer exists' or 'Unit no longer exists') end
   local changed,problem,unknown=invoke(callback,reply_reserve,b,target,a.assign)
+  if changed then r.mark_write() end
   if changed or unknown then clear_lists() end
   if not changed then return reject(problem) end
   local after,why=observe(b,false)
@@ -1550,6 +1557,7 @@ local function native_operation(r)
   local eligible=false;for _,id in ipairs(ids)do if id==squad.id then eligible=true;break end end
   if not eligible then return reject('Squad no longer exists') end
   local changed,problem,unknown=invoke(r.squad_use,reply_reserve,b,squad,a.squad_use)
+  if changed then r.mark_write() end
   if changed or unknown then clear_lists() end
   if not changed then return reject(problem) end
   local after,why=observe(b,false)
@@ -1612,10 +1620,12 @@ local function native_operation(r)
   -- Prepare all category changes before publishing settings or container edits.
   if default(a,'changed_categories',0)~=0 then
    local changed,problem,unknown=invoke(r.settings_categories,reply_reserve+4,b,a.changed_categories,default(a,'categories',0))
+   if changed then r.mark_write() end
    if changed or unknown then clear_lists() end
    if not changed then return reject(problem) end
   end
   clear_lists();steps=steps+4
+  for _,key in ipairs{'barrels','bins','wheelbarrows','links_only'} do if default(a,key,-1)>=0 then r.mark_write();break end end
   if default(a,'barrels',-1)>=0 then b.storage.max_barrels=a.barrels end
   if default(a,'bins',-1)>=0 then b.storage.max_bins=a.bins end
   if default(a,'wheelbarrows',-1)>=0 then b.storage.max_wheelbarrows=a.wheelbarrows end
@@ -1624,9 +1634,11 @@ local function native_operation(r)
   clear_lists();steps=steps+1
   if default(a,'owner_id',-2)~=-2 then
    local assigned,problem=invoke(r.set_owner,reply_reserve,b,new_owner)
+   if assigned then r.mark_write() end
    if not assigned then return reject(problem) end
   end
   if default(a,'active',-1)>=0 then
+   r.mark_write()
    -- Native34b436..34b493 writes Active without rebuilding memberships.
    -- Maintainer-approved correction: omit its unrelated settings-union OR3.
    b.spec_sub_flag.active=a.active==1
@@ -1640,20 +1652,25 @@ local function native_operation(r)
    if not other.visible then return reject('Area is not visible') end
   end
   local linked,problem,unknown=invoke(r.link_areas,reply_reserve,first,second,default(a,'give',true),default(a,'unlink',false))
+  if linked then r.mark_write() end
   if linked or unknown then clear_lists() end
   if not linked then return reject(problem) end
  elseif op==4 then
   local requested=default(a,'name','');local converted=dfhack.utf2df(requested)
   if dfhack.df2utf(converted)~=requested then return reject('Name contains characters DF cannot store') end
   if #converted>128 then return reject('Area names are limited to 128 characters') end
-  clear_lists();steps=steps+1;b.name=converted
+  clear_lists();steps=steps+1;r.mark_write();b.name=converted
  elseif op==13 then
   clear_lists();steps=steps+1
+  if default(a,'organic',-1)~=-1 or default(a,'inorganic',-1)~=-1 then r.mark_write() end
   if default(a,'organic',-1)~=-1 then b.settings.misc.allow_organic=a.organic==1 end
   if default(a,'inorganic',-1)~=-1 then b.settings.misc.allow_inorganic=a.inorganic==1 end
  elseif op==9 then
   clear_lists();steps=steps+1
   local z=a.zone_settings;local native=b.zone_settings
+  local writes=default(z,'pond_mode',0)~=0 or default(z,'facing',0)~=0
+  for _,key in ipairs{'tomb_citizens','tomb_pets','gather_trees','gather_shrubs','gather_fallen'} do writes=writes or default(z,key,-1)~=-1 end
+  if writes then r.mark_write() end
   if default(z,'pond_mode',0)~=0 then
    native.pond.flag.keep_filled=z.pond_mode==2
    native.pond.flag.check_occupants=true
@@ -1674,6 +1691,7 @@ local function native_operation(r)
   if default(a,'paint_z',-1)~=-1 and a.paint_z~=b.z then return reject("Paint must stay on the area's z level") end
   if default(r,'area_retire_capacity',0)<1 then return reject('Area retire capacity reached; restart DF3D bridge') end
   local painted,problem,unknown=invoke(r.repaint,reply_reserve,b,a.spans,a.paint_mode)
+  if painted then r.mark_write() end
   if painted or unknown then clear_lists() end
   if not painted then return reject(problem) end
   retired=painted.retired;retired_bytes=painted.retired_bytes

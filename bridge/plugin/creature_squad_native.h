@@ -1,5 +1,7 @@
 #pragma once
 #include "zone_native.h"
+#include "df/squad.h"
+#include "df/squad_position.h"
 #include "df/squad_order.h"
 #include "df/squad_routine_schedulest.h"
 #include "df/squad_month_positionst.h"
@@ -10,6 +12,42 @@ struct SquadPage {
     std::string caption="No squad assigned",shortName,order;
     std::array<uint8_t,7> symbol{};
 };
+// The native order resolver 13cc1d0 consumes world squad records and the
+// simulation date, never view_sheets, and follows its schedule edges
+// unchecked. Every edge is validated here first. A caller enters the resolver
+// only on Valid: NoSquad means there is no order to resolve, and Invalid
+// (a position, routine or assignment out of range, or an unrecognised order
+// object) is refused rather than handed to native code.
+enum class SquadOrderInputs { NoSquad, Valid, Invalid };
+inline bool validSquadOrder(const uint8_t* base,df::squad_order* order) {
+    if(!order)return false;
+    auto** table=*reinterpret_cast<void***>(order);
+    constexpr size_t tables[]={0x1641ca0,0x163bf58,0x1641dc0,0x1641f90,0x1641d30,0x163c9b8,0x162df90,0x162e578,0x1603290,0x1603320,0x1603200,0x163c630};
+    const auto rva=reinterpret_cast<uint8_t*>(table)-base;
+    return std::find(std::begin(tables),std::end(tables),size_t(rva))!=std::end(tables) && table[14]==base+0x67050;
+}
+inline SquadOrderInputs squadOrderInputs(const uint8_t* base,df::unit* unit) {
+    if(!unit)return SquadOrderInputs::Invalid;
+    auto* squad=df::squad::find(unit->military.squad_id);
+    if(!squad)return SquadOrderInputs::NoSquad;
+    for(auto* order:squad->orders)if(!validSquadOrder(base,order))return SquadOrderInputs::Invalid;
+    const auto position=unit->military.squad_position;
+    if(position<0 || size_t(position)>=squad->positions.size() || !squad->positions[position])return SquadOrderInputs::Invalid;
+    for(auto* order:squad->positions[position]->orders)if(!validSquadOrder(base,order))return SquadOrderInputs::Invalid;
+    const auto routine=squad->cur_routine_idx;
+    if(routine<0 || size_t(routine)>=squad->schedule.routine.size())return SquadOrderInputs::Invalid;
+    auto* schedule=squad->schedule.routine[routine];
+    if(!schedule || !df::global::cur_season || !df::global::cur_season_tick)return SquadOrderInputs::Invalid;
+    const int season=*df::global::cur_season,tick=*df::global::cur_season_tick;
+    if(season<0 || season>3 || tick<0 || tick>=10080)return SquadOrderInputs::Invalid;
+    const auto& month=schedule->month[season*3+tick/3360];
+    if(size_t(position)>=month.order_assignments.size() || !month.order_assignments[position])return SquadOrderInputs::Invalid;
+    // The assignment indexes this month's orders; -1 is no assignment.
+    const auto assigned=month.order_assignments[position]->assigned_order_idx;
+    if(assigned< -1 || (assigned>=0 && size_t(assigned)>=month.orders.size()))return SquadOrderInputs::Invalid;
+    for(auto* order:month.orders)if(!order || !validSquadOrder(base,order->order))return SquadOrderInputs::Invalid;
+    return SquadOrderInputs::Valid;
+}
 inline std::optional<SquadPage> militarySquad(df::unit* unit) {
     if(!unit || !df::global::world)return std::nullopt;
     auto* base=reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
@@ -63,30 +101,9 @@ inline std::optional<SquadPage> militarySquad(df::unit* unit) {
     if(!supported)return std::nullopt;
     SquadPage page;auto* squad=df::squad::find(unit->military.squad_id);
     if(!squad)return page;
-    // The native resolver consumes world squad records and the simulation date,
-    // never view_sheets. Its unchecked schedule edges are validated before entry.
-    const auto validOrder=[base](df::squad_order* order) {
-        if(!order)return false;
-        auto** table=*reinterpret_cast<void***>(order);
-        constexpr size_t tables[]={0x1641ca0,0x163bf58,0x1641dc0,0x1641f90,0x1641d30,0x163c9b8,0x162df90,0x162e578,0x1603290,0x1603320,0x1603200,0x163c630};
-        const auto rva=reinterpret_cast<uint8_t*>(table)-base;
-        return std::find(std::begin(tables),std::end(tables),size_t(rva))!=std::end(tables) && table[14]==base+0x67050;
-    };
-    for(auto* order:squad->orders)if(!validOrder(order))return std::nullopt;
-    const auto position=unit->military.squad_position;
-    if(position>=0 && size_t(position)<squad->positions.size() && squad->positions[position]) {
-        for(auto* order:squad->positions[position]->orders)if(!validOrder(order))return std::nullopt;
-        const auto routine=squad->cur_routine_idx;
-        if(routine>=0 && size_t(routine)<squad->schedule.routine.size()) {
-            auto* schedule=squad->schedule.routine[routine];
-            if(!schedule || !df::global::cur_season || !df::global::cur_season_tick)return std::nullopt;
-            const int season=*df::global::cur_season,tick=*df::global::cur_season_tick;
-            if(season<0 || season>3 || tick<0 || tick>=10080)return std::nullopt;
-            const auto& month=schedule->month[season*3+tick/3360];
-            if(size_t(position)>=month.order_assignments.size() || !month.order_assignments[position])return std::nullopt;
-            for(auto* order:month.orders)if(!order || !validOrder(order->order))return std::nullopt;
-        }
-    }
+    // Refuse instead of entering the resolver with an edge it would not check.
+    if(squadOrderInputs(base,unit)!=SquadOrderInputs::Valid)return std::nullopt;
+    const auto validOrder=[base](df::squad_order* order){return validSquadOrder(base,order);};
     auto name=df3d_area::nativeZoneSquadName(*squad);if(!name)return std::nullopt;
     page.id=squad->id;page.caption=std::move(*name);page.shortName=page.caption;
     if(squad->alias.empty() && page.shortName.size()>4)

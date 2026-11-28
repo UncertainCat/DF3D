@@ -460,14 +460,22 @@ func test_work_detail_edits() -> void:
 		{"action":A.WorkDetailEdit,"detail_index":0,"edit":2,"labors":[1]},
 		{"action":A.WorkDetailEdit,"detail_index":0,"edit":3},
 		{"action":A.CitizenWorkScope,"unit_id":0,"only_assigned":1},
-		{"action":A.WorkDetailEdit,"detail_index":0,"edit":1,"name":"UnknownMarker"}]
+		{"action":A.WorkDetailEdit,"detail_index":0,"edit":1,"name":"UnknownMarker"},
+		{"action":A.WorkDetailEdit,"detail_index":0,"edit":1,"name":"BridgeUnknownMarker"}]
 	for request in requests:
 		request.expected_revision = 9223372036854775807
 		var sequence: int = world.management_request("citizens", request)
 		assert(sequence > 0)
 		var uncertain: bool=request.get("name","")=="UnknownMarker"
-		var state: Dictionary = await receipt(sequence,S.Rejected if uncertain else S.Ok)
+		# The producer's top-level unknown outcome: a rejection, with its
+		# message, that every domain reports the same way.
+		var bridge_unknown: bool=request.get("name","")=="BridgeUnknownMarker"
+		var state: Dictionary = await receipt(sequence,S.Rejected if uncertain or bridge_unknown else S.Ok)
 		assert(not state.is_empty())
+		assert(state.get("outcome_unknown",false)==bridge_unknown and not state.get("lost",false))
+		if bridge_unknown:
+			assert(state.outcome=="unknown" and state.status==S.Rejected and not state.citizen.outcome_unknown)
+			continue
 		var c: Dictionary = state.citizen
 		assert(c.outcome_unknown==uncertain)
 		if uncertain:

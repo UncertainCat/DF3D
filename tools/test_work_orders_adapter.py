@@ -18,13 +18,13 @@ from lupa import LuaRuntime
 # Fixture producibility (bridge/plugin/work_orders.lua functions):
 # step_builder: removed/garbage_collect exclusions; inspect: estimate count/text,
 # native dependency satisfaction, details/inputs, positions, editability and jobs.
-# handle / returned request closure: missing request, order/dependency cap refusals,
-# move replies without orders, subtype/material resets and page caps/next_cursor.
+# handle / returned request closure: missing request, order cap refusals,
+# write-free refusal of actions 22-25 (native-only) and page caps/next_cursor.
 # step_builder: WEAPON items_other_id bucket and IN_PLAY fallback.
 # build_list: native adjective predicates; raw-only SYNTH/PRODUCT are not picker rows.
 # task_key / generate_tasks: length-prefixed keys and standard group custom=-1.
 # list_reply: progress phase/done/total without rows; completed candidate pages.
-# handle: exact stale/neighbor/input/condition/detail refusal messages.
+# inspect: condition descriptions/traits, editability reasons and detail kinds.
 # Host/Godot codec fixture combines these field shapes from separate replies;
 # its INT64_MAX revision is a transport boundary, not a claimed recorded hash.
 
@@ -69,6 +69,12 @@ def main():
      for k,v in pairs(extra or {})do a[k]=v end
      seq=seq+1;return {action=action,seq=seq,epoch=test_epoch or 0,work_order=a}
     end
+    -- Orders are native fixtures; the helper under test only observes them.
+    function add_order(id,fields)
+     local o=df.manager_order:new();o.id=id
+     for k,v in pairs(fields or {})do o[k]=v end
+     df.global.world.manager_orders.all:insert('#',o);return o
+    end
     ''')
     helper = lua.execute((Path(__file__).resolve().parents[1] / "bridge/plugin/work_orders.lua").read_text())
     def call(action, **fields):
@@ -108,85 +114,67 @@ def main():
     assert recipe == "0:1:a0:0:0:1:/1:21:0"  # same produced key as the host/Godot fixture
     assert 0 < catalog["list_revision"] <= 2**63-1
     assert call(27, expected_list_revision=catalog["list_revision"] + 1)["message"] == "List changed; refresh"
-    first = call(22, recipe=recipe, remaining=5)["orders"][1]
+    lua.execute("add_order(0,{amount_total=5,amount_left=5})")
+    first = observed(0)
     assert first["id"] == 0 and first["total"] == 5 and not first["validated"] and not first["active"]
+    assert first["editable"] and first["reason"] == "Your manager approves new or changed orders"
     stale = first["revision"]
     lua.execute("o=df.global.world.manager_orders.all[0];o.amount_left=3;o.status.validated=true;o.status.active=true")
     native = observed(0)
-    assert native["validated"] and native["active"]
-    rejected = call(23, id=0, expected_revision=stale, remaining=7)
-    assert not rejected["ok"] and rejected["message"] == "Work order changed; inspect again before editing"
-    assert edit(23, 0, remaining=6)["message"] == 'This batch has started; settings are read only to preserve completed work'
-    assert edit(23, 0, frequency=1)["message"] == 'This batch has started; settings are read only to preserve completed work'
-    assert not observed(0)["editable"] and observed(0)["remaining"] == 3
-    assert "batch has started" in observed(0)["reason"]
-    assert edit(23, 0, remaining=6)["message"] == observed(0)["reason"]
-    lua.execute("df.global.world.manager_orders.all[0].amount_left=5")
-    assert edit(23, 0, remaining=6)["orders"][1]["total"] == 6
-    assert not observed(0)["validated"] and not observed(0)["active"]
-    lua.execute("df.global.world.manager_orders.all[0].amount_left=3")
-    assert edit(23, 0, remaining=0)["message"] == 'This batch has started; settings are read only to preserve completed work'
-    lua.execute("df.global.world.manager_orders.all[0].amount_left=6")
-    second = call(22, recipe=recipe, remaining=0)["orders"][1]["id"]
-    assert observed(second)["total"] == 0
-    lua.execute("df.global.world.manager_orders.all[1].status.validated=true;df.global.world.manager_orders.all[1].status.active=true")
-    assert edit(25, second, compare=3, threshold=100, item_type=0)["ok"]
-    assert not observed(second)["validated"] and not observed(second)["active"]
+    assert native["validated"] and native["active"] and native["revision"] != stale
+    assert not native["editable"] and native["remaining"] == 3
+    assert native["reason"] == 'This batch has started; settings are read only to preserve completed work'
+    lua.execute("o=df.global.world.manager_orders.all[0];o.amount_left=5;o.max_workshops=2")
+    assert observed(0)["editable"] and observed(0)["max_workshops"] == 2
+    second = 1
+    lua.execute("add_order(1,{frequency=1})")
+    assert observed(second)["total"] == 0 and observed(second)["editable"]
+    lua.execute("local o=df.global.world.manager_orders.all[1];local c=condition();c.item_type=0;c.compare_type=3;c.compare_val=100;o.item_conditions:insert('#',c);local d=df.manager_order_condition_order:new();d.order_id=0;d.condition=1;d.flags.satisfied=false;o.order_conditions:insert('#',d)")
     condition = observed(second)["conditions"][1]
     assert condition["index"] == 0 and condition["editable"]
     assert condition["kind"] == 0 and condition["compare"] == 3 and condition["threshold"] == 100
     assert condition["item_type"] == 0 and condition["description"] == "BED LessThan 100"
-    assert edit(25, second, condition_kind=1, target_order=0, dependency=1)["ok"]
-    cycle = edit(25, 0, condition_kind=1, target_order=second, dependency=0)
-    assert not cycle["ok"] and cycle["message"] == "Dependency target missing or would form a cycle"
-    duplicate = edit(25, second, condition_kind=1, target_order=0, dependency=1)
-    assert not duplicate["ok"] and duplicate["message"] == "Duplicate order dependency"
-    self_target = edit(25, second, condition_kind=1, target_order=second, dependency=0)
-    assert not self_target["ok"] and self_target["message"] == "Dependency target missing or would form a cycle"
     dep = observed(second)["conditions"][2]
     assert dep["kind"] == 1 and dep["target_order"] == 0 and dep["dependency"] == 1 and not dep["satisfied"]
-    assert edit(24, 0)["message"] == 'Deleted-order capacity reached; restart DF'
-    assert edit(25, second, condition_kind=1, condition_index=0, remove_condition=True)["message"] == 'Deleted-order capacity reached; restart DF'
-    assert len(observed(second)["conditions"]) == 2  # never frees borrowed storage
-    lua.execute("o=df.global.world.manager_orders.all[0];local f=condition();f.quantity=2;f.vector_id=0;f.reagent_index=-1;f.job_details_flags=bits{};f.job_details_item_flags2=bits{};f.job_details_mat_type=-1;f.job_details_mat_index=-1;o.items={elements=vec{f},delete=function(s)s.deleted=true end}")
-    before = observed(0)["revision"]
-    lua.execute("df.global.world.manager_orders.all[0].items.elements[0].contains:insert('#',3)")
-    assert call(23, id=0, expected_revision=before, max_workshops=2)["message"] == 'Work order changed; inspect again before editing'
-    assert edit(23, 0, max_workshops=2)["orders"][1]["max_workshops"] == 2
-    assert lua.eval("df.global.world.manager_orders.all[0].items.elements[0].contains[0]") == 3
-    lua.execute("df.global.world.jobs.list.next={item={id=7,order_id=0}}")
-    assert not observed(0)["editable"]
-    assert "outstanding jobs" in observed(0)["reason"]
-    assert observed(0)["generated_jobs"][1] == 7
-    assert edit(23, 0, remaining=4)["message"] == observed(0)["reason"]
-    assert edit(23, 0, frequency=2)["message"] == 'Finish outstanding jobs before editing'
-    assert edit(25, 0, condition_kind=0, item_type=0, compare=0, threshold=0)["message"] == 'Finish outstanding jobs before editing'
-    assert edit(24, 0)["message"] == 'Deleted-order capacity reached; restart DF'
-    assert edit(23, 0, remaining=4)["message"] == 'Finish outstanding jobs before editing'
-    lua.execute("df.global.world.jobs.list.next=nil;df.global.game.main_interface=setmetatable({}, {__index=function()error('Native UI must not be read')end})")
-    assert edit(23, 0, frequency=2)["ok"]  # in-place edits never consult panels
-    assert edit(25, second, condition_index=0, item_type=0, compare=3, threshold=90)["ok"]
-    assert edit(24, 0)["message"] == 'Deleted-order capacity reached; restart DF'
-    assert edit(24, second)["message"] == 'Deleted-order capacity reached; restart DF'
-    assert edit(25, second, condition_index=0, remove_condition=True)["message"] == 'Deleted-order capacity reached; restart DF'
-    assert lua.eval("#df.global.world.manager_orders.all") == 2
-    assert not lua.eval("df.global.world.manager_orders.all[0].deleted")
-    assert len(observed(second)["conditions"]) == 2
-    refusal = "Deleted-order capacity reached; restart DF"
-    for result in [edit(24, 0), edit(25, second, condition_index=0, remove_condition=True)]:
-        assert not result["ok"] and result["message"] == refusal
-    for frequency in range(5):
-        lua.execute("df.global.world.manager_orders.all[0].status.validated=true;df.global.world.manager_orders.all[0].status.active=true")
-        row = edit(23, 0, frequency=frequency)["orders"][1]
-        assert row["frequency"] == frequency and not row["validated"] and not row["active"]
-    row = observed(second)["conditions"][1]
-    assert row["threshold"] == 90 and row["compare"] == 3 and row["item_type"] == 0
     lua.execute("df.global.world.manager_orders.all[1].item_conditions[0].mat_type=2")
     custom = observed(second)["conditions"][1]
     assert custom["editable"] and custom["mat_type"] == 2
-    result = edit(25, second, condition_index=0, item_type=0, compare=0, threshold=1)
-    assert result["ok"] and result["orders"][1]["conditions"][1]["threshold"] == 1
-    assert lua.eval("df.global.world.manager_orders.all[1].item_conditions[0].mat_type") == -1
+    lua.execute("o=df.global.world.manager_orders.all[0];local f=condition();f.quantity=2;f.vector_id=0;f.reagent_index=-1;f.job_details_flags=bits{};f.job_details_item_flags2=bits{};f.job_details_mat_type=-1;f.job_details_mat_index=-1;o.items={elements=vec{f},delete=function(s)s.deleted=true end}")
+    before = observed(0)["revision"]
+    lua.execute("df.global.world.manager_orders.all[0].items.elements[0].contains:insert('#',3)")
+    assert observed(0)["revision"] != before
+    lua.execute("df.global.world.jobs.list.next={item={id=7,order_id=0}}")
+    assert not observed(0)["editable"]
+    assert observed(0)["reason"] == 'Finish outstanding jobs before editing'
+    assert observed(0)["generated_jobs"][1] == 7
+    lua.execute("df.global.world.jobs.list.next=nil;df.global.game.main_interface=setmetatable({}, {__index=function()error('Native UI must not be read')end})")
+    assert observed(0)["editable"]  # inspection never consults panels
+    # Mutations are native-only: actions 22-25 refuse without writing, even
+    # with valid identities, a built catalog and retirement capacity.
+    unsupported = "Unsupported work-order action"
+    lua.execute("df.global.world.manager_orders.manager_order_next_id=2;o=df.global.world.manager_orders.all[1];o.status.validated=true;o.status.active=true")
+    def snapshot():
+        rows = [observed(oid) for oid in (0, second)]
+        return (lua.eval("#df.global.world.manager_orders.all"), lua.eval("df.global.world.manager_orders.manager_order_next_id"),
+                lua.eval("df.global.world.manager_orders.all[0].id"), lua.eval("df.global.world.manager_orders.all[1].id"),
+                [(r["revision"], r["validated"], r["active"], r["remaining"], r["total"], r["frequency"], r["max_workshops"], len(r["conditions"])) for r in rows],
+                lua.eval("#df.global.world.manager_orders.all[1].item_conditions"), lua.eval("#df.global.world.manager_orders.all[1].order_conditions"))
+    unchanged = snapshot()
+    listing = call(20)["list_revision"]
+    for workshop in (-2, -1, 4):
+        for result in (call(22, recipe=recipe, remaining=5, workshop_id=workshop),
+                       edit(23, 0, remaining=6, workshop_id=workshop),
+                       edit(23, 0, move=1, expected_neighbor=second, expected_list_revision=listing, workshop_id=workshop),
+                       edit(23, 0, input_index=0, mat_type=0, mat_index=0, workshop_id=workshop),
+                       edit(24, 0, retire_capacity=3, workshop_id=workshop),
+                       edit(25, second, compare=0, threshold=1, item_type=0, workshop_id=workshop),
+                       edit(25, second, condition_kind=1, target_order=0, dependency=0, workshop_id=workshop),
+                       edit(25, second, condition_index=0, remove_condition=True, retire_capacity=3, workshop_id=workshop),
+                       call(23, id=999, expected_revision=1, remaining=6, workshop_id=workshop)):
+            assert not result["ok"] and result["message"] == unsupported, result["message"]
+            assert result["orders"] is None and result["retired"] is None
+    assert snapshot() == unchanged
+    assert lua.eval("not df.global.world.manager_orders.all[0].deleted and not df.global.world.manager_orders.all[1].deleted")
     lua.execute(r'''
     df.workshop_type[0]='Carpenters';df.workshop_type[1]='Kitchen'
     local function shop(id,kind)
@@ -201,14 +189,8 @@ def main():
     dfhack.buildings.getName=function(b)return b.type==0 and "Carpenter's Workshop" or "Kitchen" end
     ''')
     assert observed(0)["workshop_id"] == -1
-    assert call(22, recipe=recipe, remaining=1, workshop_id=5)["message"] == 'Selected workshop cannot service this recipe'
-    bound = call(22, recipe=recipe, remaining=7, frequency=3, workshop_id=4, max_workshops=2)["orders"][1]
-    assert bound["workshop_id"] == 4 and bound["frequency"] == 3 and bound["max_workshops"] == 2
-    assert bound["total"] == 7 and bound["remaining"] == 7 and not bound["validated"] and not bound["active"]
-    assert edit(23, bound["id"], workshop_id=5)["message"] == 'Workshop restriction unsupported for this order'
-    assert edit(23, bound["id"], workshop_id=6)["orders"][1]["workshop_id"] == 6
-    assert edit(23, bound["id"], workshop_id=-1, max_workshops=0)["orders"][1]["workshop_id"] == -1
-    assert observed(bound["id"])["max_workshops"] == 0
+    lua.execute("df.global.world.manager_orders.all[1].workshop_id=6")
+    assert observed(second)["workshop_id"] == 6
     shops = call(26, candidate_kind=1, query="carpenter", cursor=5)
     assert shops["ok"] and len(shops["choices"]) == 1 and shops["next_cursor"] == 0
     assert shops["choices"][1]["id"] == 6 and shops["choices"][1]["name"] == "Carpenter's Workshop #6"
@@ -239,12 +221,11 @@ def main():
     assert manager["name"] == "Manager" and manager["position"] == "Manager" and manager["job"] == "No current job"
     lua.execute("df.global.world.units.active[0].job.current_job={};dfhack.job.getName=function()return 'Validate work orders' end")
     assert call(27)["managers"][1]["job"] == "Validate work orders"
-    # Mutations use isolated semantic identities and explicit retirement capacity.
-    lua.execute("df.global.world.manager_orders.all=vec{};df.global.world.manager_orders.manager_order_next_id=0;df.global.world.units.active=vec{}")
-    ids = [call(22, recipe=recipe)["orders"][1]["id"] for _ in range(18)]
+    # Positions and list receipts follow native insertion order.
+    lua.execute("df.global.world.manager_orders.all=vec{};df.global.world.units.active=vec{};for id=0,17 do add_order(id)end")
     page = call(20)
     assert page["total"] == 18 and [r["position"] for r in page["orders"].values()] == list(range(16))
-    call(22, recipe=recipe)
+    lua.execute("add_order(18)")
     assert call(20, cursor=16, expected_list_revision=page["list_revision"])["message"] == "List changed; refresh"
     assert call(20, cursor=16)["orders"][1]["position"] == 16
     # Independently calculate the full unsigned FNV, including a high-bit fixture.
@@ -262,54 +243,15 @@ def main():
         assert actual == ((raw & (2**63 - 1)) or 1) and 1 <= actual <= 2**63 - 1
         high_seen |= raw >= 2**63
     assert high_seen
-    lua.execute("df.global.world.manager_orders.all:resize(3);df.global.world.manager_orders.all[0].status.validated=true;df.global.world.manager_orders.all[0].status.active=true;df.global.world.jobs.list.next={item={id=77,order_id=0}}")
-    rev = observed(0)["revision"]
-    listing = call(20)["list_revision"]
-    for fields in ({}, {"expected_list_revision": listing + 1}):
-        assert call(23, id=0, expected_revision=rev, move=1, expected_neighbor=1, **fields)["message"] == "List changed; refresh"
-    assert call(23, id=0, expected_revision=rev, move=1, expected_neighbor=2, expected_list_revision=listing)["message"] == "Neighbor changed; inspect again"
-    assert edit(23, 0, move=-1, expected_neighbor=1, expected_list_revision=listing)["message"] == "Neighbor changed; inspect again"
-    assert edit(23, 2, move=1, expected_neighbor=1, expected_list_revision=listing)["message"] == "Neighbor changed; inspect again"
-    move_reply = edit(23, 0, move=1, expected_neighbor=1, expected_list_revision=listing)
-    assert move_reply["ok"] and move_reply["orders"] is None
-    moved = observed(0)
-    assert moved["position"] == 1 and moved["validated"] and moved["active"] and moved["revision"] == rev
-    assert edit(23, 0, move=-1, expected_neighbor=1, expected_list_revision=call(20)["list_revision"])["ok"]
-    assert observed(0)["position"] == 0 and observed(0)["generated_jobs"][1] == 77
-    assert edit(25, 1, compare=0, threshold=1, item_type=-1)["ok"]
-    assert observed(1)["frequency"] == 1
-    assert edit(25, 1, condition_kind=1, target_order=0, dependency=1)["ok"]
-    dep = observed(1)["conditions"][2]
+    lua.execute("df.global.world.manager_orders.all:resize(3);df.global.world.jobs.list.next={item={id=77,order_id=0}}")
+    assert [observed(oid)["position"] for oid in range(3)] == [0, 1, 2]
+    assert observed(0)["generated_jobs"][1] == 77
+    lua.execute("df.global.world.jobs.list.next=nil;local o=df.global.world.manager_orders.all[1];local d=df.manager_order_condition_order:new();d.order_id=0;d.condition=1;d.flags.satisfied=false;o.order_conditions:insert('#',d)")
+    dep = observed(1)["conditions"][1]
     assert dep["satisfaction"] == 2 and not dep["estimated"]
     assert dep["description"] == "Order #0 Completed; Not satisfied for next check"
     lua.execute("df.global.world.manager_orders.all[1].order_conditions[0].flags.satisfied=true")
-    assert observed(1)["conditions"][2]["description"] == "Order #0 Completed; Satisfied for next check"
-    before = observed(1)["revision"]
-    assert call(24, id=0, expected_revision=rev+100, retire_capacity=3)["message"] == "Work order changed; inspect again before editing"
-    assert call(24, id=999, expected_revision=1, retire_capacity=3)["message"] == "Work order no longer exists"
-    assert edit(24, 0, retire_capacity=1)["message"] == refusal
-    assert observed(1)["revision"] == before and call(20)["total"] == 3
-    deleted = edit(24, 0, retire_capacity=2)
-    assert deleted["ok"] and len(deleted["retired"]) == 2
-    assert all(not obj["deleted"] for obj in deleted["retired"].values())
-    assert len(observed(1)["conditions"]) == 1 and observed(1)["conditions"][1]["kind"] == 0
-    assert lua.eval("df.global.world.jobs.list.next.item.order_id") == 0
-    lua.execute("df.global.world.jobs.list.next=nil")
-    for kind in (0, 1):
-        if kind == 1:
-            assert edit(25, 1, condition_kind=1, target_order=2, dependency=0)["ok"]
-        for index in (1, 65535):
-            assert edit(25, 1, condition_kind=kind, condition_index=index, remove_condition=True, retire_capacity=1)["message"] == "Condition identity changed"
-        rev = observed(1)["revision"]
-        assert call(25, id=1, expected_revision=rev+100, condition_kind=kind, condition_index=0, remove_condition=True, retire_capacity=1)["message"] == 'Work order changed; inspect again before editing'
-        assert observed(1)["revision"] == rev
-        removed = edit(25, 1, condition_kind=kind, condition_index=0, remove_condition=True, retire_capacity=1)
-        assert removed["ok"] and len(removed["retired"]) == 1 and not removed["retired"][1]["deleted"]
-    assert len(observed(1)["conditions"]) == 0
-
-    assert edit(23, 1, frequency=2)["ok"]  # Monthly survives its first item condition.
-    assert edit(25, 1, compare=0, threshold=1, item_type=-1)["ok"]
-    assert observed(1)["frequency"] == 2
+    assert observed(1)["conditions"][1]["description"] == "Order #0 Completed; Satisfied for next check"
 
     # Synthetic simulation raws, never native UI template tables. Numeric values
     # are deliberately different from live enums to catch hard-coded identities.
@@ -379,19 +321,11 @@ def main():
     df.global.world.raws.descriptors.colors=vec{{}}
     """)
     keys = [f"f{word}:31" for word in range(1,6)] + ["rc:SYNTH", "rp:PRODUCT", "ore:3", "tool:0", "dye:0"]
-    changed = edit(25, 0, compare=0, threshold=2, item_type=3, item_subtype=0, mat_type=0, mat_index=0, traits=lua.table_from(keys))
-    assert changed["ok"], changed["message"]
+    lua.execute("local o=df.global.world.manager_orders.all[0];local c=condition();c.item_type=3;c.item_subtype=0;c.mat_type=0;c.mat_index=0;c.compare_type=0;c.compare_val=2;c.flags1.whole=1<<31;c.flags2.whole=1<<31;c.flags3.whole=1<<31;c.flags4=1<<31;c.flags5=1<<31;c.reaction_class='SYNTH';c.has_material_reaction_product='PRODUCT';c.metal_ore=3;c.has_tool_use=0;c.dye_color=0;o.item_conditions:insert('#',c)")
     row = observed(0)["conditions"][1]
     assert (row["item_subtype"], row["mat_type"], row["mat_index"]) == (0,0,0)
     assert set(row["traits"].values()) == set(keys)
-    rev = observed(0)["revision"]
-    assert edit(25, 0, condition_index=0, item_type=-1, compare=0, threshold=0, traits=lua.table_from(["unknown:x"]))["message"] == 'Unknown condition trait'
-    assert observed(0)["revision"] == rev
-    assert edit(25, 0, condition_index=0, item_type=-1, compare=0, threshold=0)["ok"]
-    reset_row = observed(0)["conditions"][1]
-    assert (reset_row["item_subtype"], reset_row["mat_type"], reset_row["mat_index"]) == (-1,-1,-1)
-    assert set(reset_row["traits"].values()) == set(keys)
-    assert edit(25, 0, condition_index=0, item_type=3, item_subtype=0, mat_type=0, mat_index=0, compare=0, threshold=2, traits=lua.table_from([]))["ok"]
+    lua.execute("local c=df.global.world.manager_orders.all[0].item_conditions[0];c.flags1.whole=0;c.flags2.whole=0;c.flags3.whole=0;c.flags4=0;c.flags5=0;c.reaction_class='';c.has_material_reaction_product='';c.metal_ore=-1;c.has_tool_use=-1;c.dye_color=-1")
     assert len(observed(0)["conditions"][1]["traits"]) == 0
     lua.execute("df.global.world.items.other[df.items_other_id.WEAPON]=vec{sample_item({},true,2),sample_item({forbid=true},true),sample_item({dump=true},true),sample_item({in_job=true},true),sample_item({owned=true},true),sample_item({},false),sample_item({removed=true},true,11),sample_item({garbage_collect=true},true,13)}")
     description_before_estimate = observed(0)["conditions"][1]["description"]
@@ -401,9 +335,13 @@ def main():
     assert row["satisfaction"] == 2 and row["estimated"] and row["estimate_count"] == 2 and row["satisfied"]
     assert row["description"] == description_before_estimate
     assert "DF3D estimate" not in row["description"]
+    def restart_estimates():
+        # Builder cancellation discards estimates; the next inspection queues one.
+        helper(lua.table_from({"cancel_builders":True}))
+        observed(0)
     # The same condition through IN_PLAY sees exactly the live subset.
     lua.execute("df.items_other_id.WEAPON=nil;df.global.world.items.other[df.items_other_id.IN_PLAY]=vec{sample_item({},true,2)}")
-    assert edit(25, 0, condition_index=0, item_type=3, item_subtype=0, mat_type=0, mat_index=0, compare=0, threshold=2)["ok"]
+    restart_estimates()
     helper(lua.table_from({"step":2048}))
     assert observed(0)["conditions"][1]["estimate_count"] == 2
     lua.execute("df.items_other_id.WEAPON=2")
@@ -412,14 +350,16 @@ def main():
     lua.execute("df.global.cur_year_tick=1001")
     assert observed(0)["conditions"][1]["satisfaction"] == 1
     helper(lua.table_from({"step":2048}))
-    assert edit(23, 0, frequency=2)["orders"][1]["conditions"][1]["satisfaction"] == 1
+    helper(lua.table_from({"cancel_builders":True}))
+    assert observed(0)["conditions"][1]["satisfaction"] == 1
     # The enum values intentionally disagree: WEAPON item_type=3, other_id=2.
     # Generic and unmapped types both scan IN_PLAY, never items.all.
     lua.execute("df.global.world.items.other[df.items_other_id.IN_PLAY]=vec{sample_item({},true,7)};df.global.world.items.all=vec{sample_item({},true,99)}")
     for item_type in (-1, 3):
         if item_type == 3:
             lua.execute("df.items_other_id.WEAPON=nil")
-        assert edit(25, 0, condition_index=0, item_type=item_type, item_subtype=0 if item_type>=0 else -1, mat_type=0, mat_index=0, compare=0, threshold=2)["ok"]
+        lua.execute("local t=...;local c=df.global.world.manager_orders.all[0].item_conditions[0];c.item_type=t;c.item_subtype=t>=0 and 0 or -1", item_type)
+        observed(0)  # a changed native condition queues a fresh estimate
         lua.execute("saved_suitable=dfhack.job.isSuitableItem;dfhack.job.isSuitableItem=function()return true end")
         helper(lua.table_from({"step":2048,"builder_kind":2}))
         assert observed(0)["conditions"][1]["estimate_count"] == 7
@@ -436,17 +376,18 @@ def main():
     setmetatable(o,{__index=function(_,key)if key=='reaction_name' then revision_reads=revision_reads+1;return reaction end end})
     df.global.world.items.other[df.items_other_id.WEAPON]=vec{sample_item({},true),sample_item({},true),sample_item({},true)}
     """)
-    assert edit(25, 0, condition_index=0, item_type=3, item_subtype=0, mat_type=0, mat_index=0, compare=0, threshold=2)["ok"]
+    restart_estimates()
     lua.execute("revision_reads=0")
     assert helper(lua.table_from({"step":2,"builder_kind":2}))["steps"] == 2
     assert lua.eval("filter_new==1 and filter_deleted==0 and revision_reads==1")
     helper(lua.table_from({"step":2048,"builder_kind":2}))
     assert lua.eval("filter_new==1 and filter_deleted==1 and revision_reads==2")
-    assert edit(23, 0, frequency=1)["ok"]
+    restart_estimates()
     helper(lua.table_from({"step":1,"builder_kind":2}))
     assert lua.eval("filter_new==2 and filter_deleted==1")
-    assert edit(23, 0, frequency=2)["ok"]
+    helper(lua.table_from({"cancel_builders":True}))
     assert lua.eval("filter_deleted==2")
+    observed(0)
     helper(lua.table_from({"step":1,"builder_kind":2}))
     helper(lua.table_from({"cancel_builders":True}))
     assert lua.eval("filter_new==filter_deleted")
@@ -485,27 +426,15 @@ def main():
         lua.execute("local id,name=...;df.job_type[id]=name;df.job_type[name]=id;local o=df.manager_order:new();o.id=id;o.job_type=id;df.global.world.manager_orders.all:insert('#',o)",oid,name)
         row = observed(oid)
         assert row["detail_kind"] == kind and len(row["inputs"]) == 0
-        assert edit(23, oid, input_index=0, mat_type=0, mat_index=0)["message"] == 'Order has no editable material input'
-        lua.execute("local o=df.global.world.manager_orders.all[...];local f=condition();f.job_details_flags=bits{'have_set_job_details'};f.job_details_item_flags2=bits{};f.job_details_mat_type=-1;f.job_details_mat_index=-1;o.items={elements=vec{f}}",oid)
-        for index in (1, 32767):
-            assert edit(23, oid, input_index=index, mat_type=0, mat_index=0)["message"] == "Order has no editable material input"
-        if kind in (0,1):
-            assert edit(23, oid, input_index=0, mat_type=0, mat_index=0)["message"] == "Order has no editable material input"
-        if kind in (2,3,5):
-            for flags in ((1, 1093) if kind == 5 else (0, 4)):
-                assert edit(23, oid, input_index=0, encrust_flags=flags)["message"] == "Invalid gem decoration flags"
-            assert edit(23, oid, input_index=0, mat_type=0, mat_index=0, frequency=1)["message"] == 'Details must be an exclusive update'
-            result = edit(23, oid, input_index=0, mat_type=0, mat_index=0, **({"encrust_flags":1092} if kind==5 else {}))
-            assert result["ok"] and result["orders"][1]["inputs"][1]["mat_type"] == 0
+        lua.execute("local o=df.global.world.manager_orders.all[...];local f=condition();f.job_details_flags=bits{'have_set_job_details'};f.job_details_item_flags2=bits{};f.job_details_mat_type=3;f.job_details_mat_index=4;o.items={elements=vec{f}}",oid)
         if kind == 4:
-            assert edit(23, oid, input_index=0, mat_type=0, mat_index=0)["message"] == 'Order has no editable material input'
+            assert not observed(oid)["inputs"][1]["editable"]
             lua.execute("local o=df.global.world.manager_orders.all[...];o.material_category.cloth=true;o.specdata.hist_figure_id=42",oid)
             assert observed(oid)["detail_kind"] == 6 and observed(oid)["size_raw"] == 42
-            for flags in (0, 4):
-                refused = edit(23, oid, input_index=0, encrust_flags=flags)
-                assert not refused["ok"] and refused["message"] == "Invalid gem decoration flags"
-            assert edit(23, oid, input_index=0, mat_type=0, mat_index=0)["ok"]
-            assert observed(oid)["size_raw"] == 42
+            kind = 6
+        inputs = observed(oid)["inputs"]
+        assert len(inputs) == 1 and inputs[1]["index"] == 0 and inputs[1]["editable"] == (kind in (2,3,5,6))
+        assert (inputs[1]["mat_type"], inputs[1]["mat_index"]) == (3, 4)
     lua.execute("df.job_type=saved_jobs;df.global.world.manager_orders.all=vec{}")
     helper = lua.execute(source)
     first_progress = call(27)
@@ -581,20 +510,6 @@ def main():
     lua.execute("df.job_type=group_saved_jobs;df.global.world.raws.reactions.reactions=group_saved_reactions")
     helper = lua.execute(source)
     built()
-    # Keys recreate every field, including collision-prone categories/encrust bits.
-    selected = family("EncrustWithGems")[0]
-    created = call(22, recipe=selected["key"])
-    assert created["ok"], created["message"]
-    order = created["orders"][1]
-    assert order["remaining"] == order["total"] == 10 and order["frequency"] == 0
-    assert not order["validated"] and not order["active"]
-    assert order["encrust_flags"] == selected["encrust_flags"]
-    assert call(22, recipe="absent")["message"] == "Recipe changed or is unavailable"
-    for task in family("MakeEarring"):
-        restored = call(22, recipe=task["key"])
-        assert restored["ok"], restored["message"]
-        result = restored["orders"][1]
-        assert (result["material_category"], result["mat_type"], result["mat_index"]) == (task["material_category"], task["mat_type"], task["mat_index"])
 
     # Pass-2 native rule gaps: flags and civ permissions, never raw IDs/names.
     lua.execute(r"""
@@ -814,13 +729,11 @@ def main():
         raise AssertionError("bounded inline scan did not complete")
     assert result["ok"] and len(result["orders"]) == 0 and total_steps > 2200
 
-    # Atomic index rebuild, move hashing and deletion have explicit count caps.
+    # The atomic index rebuild has an explicit order-count cap.
     helper = lua.execute(source)
     lua.execute("df.global.world.manager_orders.all=vec{};for id=0,4095 do local o=df.manager_order:new();o.id=id;df.global.world.manager_orders.all:insert('#',o)end")
     rev = observed(0)["revision"]  # index rebuild accepts exactly 4096
     listing = call(20, query="absent")["list_revision"]
-    assert call(23, id=0, expected_revision=rev, move=1, expected_neighbor=1, expected_list_revision=listing)["ok"]
-    assert call(22, recipe=recipe)["message"] == "Work order count exceeds 4096-order cap"
     assert call(26, candidate_kind=4)["active_kinds"] == 1
     assert call(27)["active_kinds"] == 3
     cap_pending = lua.globals().request(20, lua.table_from({"query":"absent"}))
@@ -830,34 +743,16 @@ def main():
     refused = helper(cap_pending)
     assert refused["active_kinds"] == 0 and not refused["active"]
     assert not refused["ok"] and refused["message"] == "Work order count exceeds 4096-order cap"
-    for action in (20,21,23,24):
+    for action in (20,21,22,23,24,25):
         refused = call(action, id=0, expected_revision=rev, move=1, expected_neighbor=1, expected_list_revision=listing)
         assert not refused["ok"] and refused["message"] == "Work order count exceeds 4096-order cap"
     refused = helper(lua.table_from({"step":1,"builder_kind":2}))
     assert not refused["ok"] and refused["message"] == "Work order count exceeds 4096-order cap"
     lua.execute("df.global.world.manager_orders.all:erase(4096)")
-    # Delete accepts the order-count boundary without inspecting every order.
-    assert call(24, id=0, expected_revision=rev, retire_capacity=1)["ok"]
-    cap_catalog = built()
-    lua.execute("df.global.world.manager_orders.manager_order_next_id=5000")
-    assert call(22, recipe=cap_catalog["tasks"][1]["key"])["ok"]  # create up to exactly 4096
-    assert lua.eval("#df.global.world.manager_orders.all") == 4096
-    for count in (4096,4097):
-        helper = lua.execute(source)
-        lua.execute("df.global.world.manager_orders.all=vec{};for id=0,1 do local o=df.manager_order:new();o.id=id;df.global.world.manager_orders.all:insert('#',o)end")
-        rev = observed(0)["revision"]
-        lua.execute(f"local o=df.global.world.manager_orders.all[1];for i=1,{count} do local c=df.manager_order_condition_order:new();c.order_id=99;o.order_conditions:insert('#',c)end")
-        deleted = call(24, id=0, expected_revision=rev, retire_capacity=1)
-        if count == 4096:
-            assert deleted["ok"] and deleted["message"] == "Work order deleted; generated jobs retained"
-        else:
-            assert not deleted["ok"] and deleted["message"] == "Delete exceeds 4096-dependency sweep cap"
-            assert lua.eval("#df.global.world.manager_orders.all") == 2
-            assert lua.eval("#df.global.world.manager_orders.all[1].order_conditions") == 4097
+    assert observed(0)["revision"] == rev and call(20, query="absent")["list_revision"] == listing
 
-    # Delete/move preflight uses the receipt independently of inspector limits.
-    # Expose the existing receipt function only in this isolated test closure.
-    helper = lua.execute(source.replace("local function inspect(o)", "test_revision=revision\nlocal function inspect(o)"))
+    # Inspector limits refuse oversized native orders.
+    helper = lua.execute(source)
     for overflow, message in (("conditions", "Order exceeds 64-condition inspector"),
                               ("jobs", "Order exceeds 1024-job inspector"),
                               ("traits", "Order exceeds trait page cap")):
@@ -869,15 +764,7 @@ def main():
         else:
             lua.execute("local o=df.global.world.manager_orders.all[0];for i=1,13 do local c=condition();c.flags1.whole=0xffffffff;c.flags2.whole=0xffffffff;c.flags3.whole=0xffffffff;c.flags4=0xffffffff;c.flags5=0xffffffff;o.item_conditions:insert('#',c)end")
         assert call(21, id=0)["message"] == message
-        rev=lua.eval("test_revision(df.global.world.manager_orders.all[0])")
-        # A nonmatching query obtains the list receipt without inspecting rows.
-        listing=call(20, query="absent")["list_revision"]
-        moved=call(23, id=0, expected_revision=rev, expected_list_revision=listing, expected_neighbor=1, move=1)
-        assert moved["ok"] and moved["message"] == "Work order moved"
-        assert lua.eval("df.global.world.manager_orders.all[1].id") == 0
-        deleted=call(24, id=0, expected_revision=rev, retire_capacity=1)
-        assert deleted["ok"] and deleted["message"] == "Work order deleted; generated jobs retained"
-        assert lua.eval("#df.global.world.manager_orders.all") == 1
+        assert call(21, id=1)["ok"]
     lua.execute("df.global.world.manager_orders.all=vec{};df.global.world.jobs.list.next=nil")
 
     # Action 20 aggregate limits accept N and split before the N+1 row.
@@ -939,9 +826,8 @@ def main():
     helper = lua.execute(source)
     assert built()["message"] == "list exceeds cap"
     lua.execute("df.global.world.raws.reactions.reactions=saved_reactions")
-    # A new epoch's closure cannot serve or create from the preceding cache.
+    # A new epoch's closure cannot serve from the preceding cache.
     helper = lua.execute(source)
-    assert call(22, recipe=selected["key"])["message"] == "Task catalog is building; refresh"
     assert call(27)["build_done"] == 0
     lua.execute("test_epoch=1")
     helper = lua.execute(source)

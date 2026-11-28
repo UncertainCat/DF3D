@@ -55,11 +55,48 @@ TEST_CASE("a safe point serves queued reads together and stops at the first barr
 }
 
 TEST_CASE("a request waits unrun while its client has no room for the reply") {
-    using df3d_builder::mustPark;
-    CHECK_FALSE(mustPark(true,false));   // room: run it
-    CHECK(mustPark(false,false));        // no room: keep it at the head, unrun
-    CHECK_FALSE(mustPark(false,true));   // waited out: the caller drops it unrun
-    CHECK_FALSE(mustPark(true,true));    // room appeared at the limit: run it
+    using df3d_builder::admit;using A=df3d_builder::Admission;
+    CHECK(admit(true,false,false)==A::Run);    // room: run it
+    CHECK(admit(false,false,false)==A::Park);  // no room: keep it at the head, unrun
+    CHECK(admit(false,true,false)==A::Drop);   // waited out: dropped unrun
+    CHECK(admit(true,true,false)==A::Run);     // room appeared at the limit: run it
+}
+
+TEST_CASE("a mailbox that stalled once gets no second wait until it drains") {
+    using df3d_builder::admit;using A=df3d_builder::Admission;
+    // The dispatcher's bookkeeping around admit(), with an injected clock.
+    struct Queue {
+        uint64_t stalled=0,parkedClient=0;int parkedSince=0;unsigned dropped=0,ran=0,waited=0;
+        // One safe point for the request at the head, sent by `client`.
+        A serve(uint64_t client,bool room,int now,int limit=10) {
+            const bool waitedOut=parkedClient && now-parkedSince>=limit;
+            const auto verdict=admit(room,waitedOut,stalled && stalled==client);
+            if(verdict==A::Park){if(!parkedClient){parkedClient=client;parkedSince=now;}++waited;return verdict;}
+            parkedClient=0;
+            if(verdict==A::Drop){++dropped;stalled=client;}
+            else {++ran;if(stalled==client)stalled=0;}
+            return verdict;
+        }
+    } q;
+    // Client 7's mailbox is full: its first request holds the queue for the whole limit.
+    for(int now=0;now<10;++now)CHECK(q.serve(7,false,now)==A::Park);
+    CHECK(q.serve(7,false,10)==A::Drop);
+    CHECK(q.waited==10);
+    // Its following requests are dropped at once; nobody waits another limit.
+    for(int k=0;k<5;++k)CHECK(q.serve(7,false,10)==A::Drop);
+    CHECK(q.dropped==6);CHECK(q.waited==10);
+    // Another client is served at the same safe point and does not clear the mark.
+    CHECK(q.serve(9,true,10)==A::Run);
+    CHECK(q.serve(7,false,10)==A::Drop);
+    // Another client with a full mailbox still gets its own wait.
+    CHECK(q.serve(9,false,11)==A::Park);
+    CHECK(q.serve(9,true,12)==A::Run);
+    // Once client 7 drains, it runs again and earns a fresh wait next time.
+    CHECK(q.serve(7,true,13)==A::Run);
+    CHECK(q.stalled==0);
+    CHECK(q.serve(7,false,14)==A::Park);
+    CHECK(q.serve(7,false,23)==A::Park);
+    CHECK(q.serve(7,false,24)==A::Drop);
 }
 
 TEST_CASE("glyph cursor advances only after an acknowledged ring publication") {

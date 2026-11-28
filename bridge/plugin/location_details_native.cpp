@@ -47,7 +47,11 @@
 #include <numeric>
 
 namespace df3d_area {
-static std::unique_ptr<df::entity_position> prepareNativeLocationRecognitionPositionImpl(const LocationRecognitionFacts& observed) {
+// The recognition steps below each take `probe`. A probe runs the step's own
+// compatibility gate and every check that neither writes nor draws randomness,
+// then returns a non-empty result without doing anything else. Recognition
+// probes all of its steps before its first effect.
+static std::unique_ptr<df::entity_position> prepareNativeLocationRecognitionPositionImpl(const LocationRecognitionFacts& observed,bool probe=false) {
   const auto* facts=&observed;
   const auto state=locationRecognitionState(*facts);
   if(state!=LocationRecognitionState::RecognizePriesthood && state!=LocationRecognitionState::RecognizeHighPriest)return {};
@@ -74,6 +78,7 @@ static std::unique_ptr<df::entity_position> prepareNativeLocationRecognitionPosi
       hash(0x76d4e0,0x5ea4)==UINT64_C(0x9fd8c4a763ca6e3f);
   }();
   if(!compatible)return {};
+  if(probe)return std::make_unique<df::entity_position>();
   const auto base=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
   const auto random=reinterpret_cast<int32_t (*)(int32_t)>(base+0x71f30);
   const auto colors=reinterpret_cast<void (*)(int16_t,std::vector<int16_t>*,std::vector<int16_t>*,std::vector<int16_t>*)>(base+0x76d4e0);
@@ -140,7 +145,7 @@ std::optional<bool> recognitionAgreementMatches(const df::agreement* agreement,i
   return applicant && std::binary_search(applicant->entity_ids.begin(),applicant->entity_ids.end(),religionId);
 }
 }
-static std::optional<std::vector<int32_t>> concludeNativeLocationRecognitionAgreementsImpl(const LocationRecognitionFacts& observed) {
+static std::optional<std::vector<int32_t>> concludeNativeLocationRecognitionAgreementsImpl(const LocationRecognitionFacts& observed,bool probe=false) {
   const auto* facts=&observed;
   const auto state=locationRecognitionState(*facts);
   if(state!=LocationRecognitionState::RecognizePriesthood && state!=LocationRecognitionState::RecognizeHighPriest)
@@ -168,6 +173,7 @@ static std::optional<std::vector<int32_t>> concludeNativeLocationRecognitionAgre
     if(!matches)return std::nullopt;
     if(*matches){selected[i]=agreement;ids.push_back(id);break;}
   }
+  if(probe)return ids;
   const auto remove=reinterpret_cast<void (*)(int32_t,std::vector<int32_t>*)>(
     reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))+0xba150);
   for(size_t i=0;i<lists.size();++i)if(auto* agreement=selected[i]) {
@@ -176,7 +182,7 @@ static std::optional<std::vector<int32_t>> concludeNativeLocationRecognitionAgre
   }
   return ids;
 }
-static std::optional<std::vector<df::unit*>> collectNativeLocationRecognitionUnits(const LocationRecognitionFacts& observed) {
+static std::optional<std::vector<df::unit*>> collectNativeLocationRecognitionUnits(const LocationRecognitionFacts& observed,bool probe=false) {
   const auto* facts=&observed;
   static const bool compatible=[] {
     if(!locationRefreshFunction())return false;
@@ -193,6 +199,7 @@ static std::optional<std::vector<df::unit*>> collectNativeLocationRecognitionUni
       hash(0xe198e0,0xafb6)==UINT64_C(0x69508c275f046381);
   }();
   if(!compatible)return std::nullopt;
+  if(probe)return std::vector<df::unit*>{};
   const auto base=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
   const auto eligible=reinterpret_cast<bool (*)(df::unit*)>(base+0x138ed20);
   const auto figure=reinterpret_cast<df::historical_figure* (*)(df::unit*)>(base+0x13b3090);
@@ -205,11 +212,12 @@ static std::optional<std::vector<df::unit*>> collectNativeLocationRecognitionUni
   }
   return units;
 }
-static std::optional<std::vector<int32_t>> applyNativeLocationRecognitionThoughtsImpl(const LocationRecognitionFacts& observed) {
+static std::optional<std::vector<int32_t>> applyNativeLocationRecognitionThoughtsImpl(const LocationRecognitionFacts& observed,bool probe=false) {
   const auto* facts=&observed;
   const auto state=locationRecognitionState(*facts);
   if(state!=LocationRecognitionState::RecognizePriesthood && state!=LocationRecognitionState::RecognizeHighPriest)return std::nullopt;
-  const auto units=collectNativeLocationRecognitionUnits(observed);if(!units)return std::nullopt;
+  const auto units=collectNativeLocationRecognitionUnits(observed,probe);if(!units)return std::nullopt;
+  if(probe)return std::vector<int32_t>{};
   const auto base=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
   // Native72510 initializes this 0x30-byte semantic thought input. Recognition
   // writes circumstance253, religion ID and strength100 at offsets0,4,12.
@@ -283,6 +291,14 @@ LocationRecognitionOutcome recognizeNativeLocation(int32_t siteId,int32_t locati
     auto assignment=std::make_unique<df::entity_position_assignment>();
     positions.own.reserve(positions.own.size()+(target?0:1));
     positions.assignments.reserve(positions.assignments.size()+1);
+    // Nothing is concluded or consumed for a recognition that could not be
+    // carried out: every step's gate and its checks that draw no randomness are
+    // settled before the first effect. What can still fail afterwards depends
+    // on the random draws themselves (the deity's colour lists, the generated
+    // name word) or on native lookups, and is reported Unknown.
+    if(!concludeNativeLocationRecognitionAgreementsImpl(*facts,true) ||
+       !applyNativeLocationRecognitionThoughtsImpl(*facts,true) ||
+       (!target && !prepareNativeLocationRecognitionPositionImpl(*facts,true)))return LocationRecognitionOutcome::Rejected;
     // Preserve native effect/RNG order with the original eligibility snapshot.
     // Removing the only continuing agreement must not revoke this same intent.
     begun=true;
@@ -555,6 +571,14 @@ std::optional<LocationNameWord> chooseNativeLocationNameWord(uint8_t displayedCo
   return *found;
 }
 namespace {
+// std::lower_bound's probe sequence by id; a null entry on the path or result refuses.
+df::abstract_building* siteBuilding(const df::world_site& site,int32_t id) {
+  const auto& list=site.buildings;size_t first=0,count=list.size();
+  while(count){const size_t half=count/2;const auto* probe=list[first+half];if(!probe)return nullptr;
+    if(probe->id<id){first+=half+1;count-=half+1;}else count=half;}
+  auto* found=first<list.size()?list[first]:nullptr;
+  return found && found->id==id?found:nullptr;
+}
 LocationNameValue copyLocationName(const df::language_name& name) {
   LocationNameValue value;value.firstNameCp437=name.first_name;value.nicknameCp437=name.nickname;
   value.words=name.words;
@@ -569,11 +593,10 @@ std::optional<LocationNameSnapshot> observeNativeLocationName(int32_t siteId,int
   auto* entity=df::historical_entity::find(df::global::plotinfo->civ_id);
   auto* site=df::world_site::find(siteId);
   if(!entity || !entity->entity_raw || !site)return std::nullopt;
-  const auto found=std::lower_bound(site->buildings.begin(),site->buildings.end(),id,
-      [](const df::abstract_building* location,int32_t key){return location->id<key;});
-  if(found==site->buildings.end() || (*found)->id!=id || !(*found)->getName())return std::nullopt;
+  auto* const found=siteBuilding(*site,id);
+  if(!found || !found->getName())return std::nullopt;
   LocationNameSnapshot value;value.siteId=siteId;value.id=id;value.kind=details->kind;
-  value.namerId=entity->id;value.namerRace=entity->race;value.name=copyLocationName(*(*found)->getName());
+  value.namerId=entity->id;value.namerRace=entity->race;value.name=copyLocationName(*found->getName());
   const auto text=formatNativeLocationName(value.name);if(!text)return std::nullopt;
   value.nativeHeader=text->native;value.englishHeader=text->english;
   return value;
@@ -783,9 +806,8 @@ std::optional<LocationNameValue> generateNativeLocationName(int32_t siteId,int32
   auto* entity=df::historical_entity::find(df::global::plotinfo->civ_id);
   auto* site=df::world_site::find(siteId);
   if(!entity || !entity->entity_raw || !site)return std::nullopt;
-  const auto found=std::lower_bound(site->buildings.begin(),site->buildings.end(),id,
-      [](const df::abstract_building* location,int32_t key){return location->id<key;});
-  if(found==site->buildings.end() || (*found)->id!=id || !(*found)->getName())return std::nullopt;
+  auto* const found=siteBuilding(*site,id);
+  if(!found || !found->getName())return std::nullopt;
   // Native32c051 resolves the fortress civilization;32c097..32c1c8 selects
   // category from location kind, independently of the name's stored type.
   constexpr int16_t types[]={-1,28,21,43,52,54};
@@ -793,7 +815,7 @@ std::optional<LocationNameValue> generateNativeLocationName(int32_t siteId,int32
   static_assert(offsetof(df::historical_entity,entity_raw)==8);
   static_assert(offsetof(df::historical_entity,race)==0x98);
   static_assert(sizeof(df::language_name)==0x78);
-  df::language_name generated=*(*found)->getName();
+  df::language_name generated=*found->getName();
   using Generate=void(__fastcall*)(df::historical_entity*,df::language_name*,int16_t);
   const auto generate=reinterpret_cast<Generate>(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))+0x931860);
   // The entity wrapper reads raw word tables/language/race. Its ordinary and
@@ -822,10 +844,9 @@ LocationAccessOutcome editNativeLocationName(int32_t siteId,int32_t id,uint64_t 
   }();
   if(!compatible)return LocationAccessOutcome::Rejected;
   auto* site=df::world_site::find(siteId);if(!site)return LocationAccessOutcome::Rejected;
-  const auto found=std::lower_bound(site->buildings.begin(),site->buildings.end(),id,
-      [](const df::abstract_building* location,int32_t key){return location->id<key;});
-  if(found==site->buildings.end() || (*found)->id!=id || !(*found)->getName())return LocationAccessOutcome::Rejected;
-  auto* name=(*found)->getName();
+  auto* const found=siteBuilding(*site,id);
+  if(!found || !found->getName())return LocationAccessOutcome::Rejected;
+  auto* name=found->getName();
   // Everything above, including stale rejection, precedes RNG and mutations.
   // Native writes are inline: preserve their exact field scope and use semantic
   // native providers for choices/randomization, never the UI input handler.
@@ -857,10 +878,8 @@ std::optional<LocationDetailsCore> observeNativeLocationDetailsCore(int32_t site
       siteId!=df::global::plotinfo->site_id)return std::nullopt;
   auto* site=df::world_site::find(siteId);
   if(!site)return std::nullopt;
-  auto found=std::lower_bound(site->buildings.begin(),site->buildings.end(),id,
-      [](const df::abstract_building* location,int32_t key){return location->id<key;});
-  if(found==site->buildings.end() || (*found)->id!=id)return std::nullopt;
-  auto* location=*found;
+  auto* location=siteBuilding(*site,id);
+  if(!location)return std::nullopt;
   if(location->flags.is_set(df::abstract_building_flags::DOES_NOT_EXIST) ||
       location->flags.is_set(df::abstract_building_flags::WG_RUINED) ||
       location->flags.is_set(df::abstract_building_flags::PWG_RUINED))return std::nullopt;
@@ -1003,10 +1022,9 @@ LocationAccessOutcome setNativeLocationAccess(int32_t siteId,int32_t id,
   if(locationDetailsRevision(*observed)!=expectedRevision)return LocationAccessOutcome::Stale;
   auto* site=df::world_site::find(siteId);
   if(!site)return LocationAccessOutcome::Rejected;
-  const auto found=std::lower_bound(site->buildings.begin(),site->buildings.end(),id,
-      [](const df::abstract_building* location,int32_t key){return location->id<key;});
-  if(found==site->buildings.end() || (*found)->id!=id)return LocationAccessOutcome::Rejected;
-  auto& flags=(*found)->flags;
+  auto* const found=siteBuilding(*site,id);
+  if(!found)return LocationAccessOutcome::Rejected;
+  auto& flags=found->flags;
   flags.set(df::abstract_building_flags::VISITORS_ALLOWED,selected->visitors);
   flags.set(df::abstract_building_flags::NON_CITIZENS_ALLOWED,selected->residents);
   flags.set(df::abstract_building_flags::MEMBERS_ONLY,selected->members);
@@ -1038,10 +1056,9 @@ LocationAccessOutcome editNativeLocationQuantity(int32_t siteId,int32_t id,
   if(locationDetailsRevision(*observed)!=expectedRevision)return LocationAccessOutcome::Stale;
   auto* site=df::world_site::find(siteId);
   if(!site)return LocationAccessOutcome::Rejected;
-  const auto found=std::lower_bound(site->buildings.begin(),site->buildings.end(),id,
-      [](const df::abstract_building* location,int32_t key){return location->id<key;});
-  if(found==site->buildings.end() || (*found)->id!=id)return LocationAccessOutcome::Rejected;
-  auto* c=(*found)->getContents();if(!c)return LocationAccessOutcome::Rejected;
+  auto* const found=siteBuilding(*site,id);
+  if(!found)return LocationAccessOutcome::Rejected;
+  auto* c=found->getContents();if(!c)return LocationAccessOutcome::Rejected;
   int32_t* fields[]={&c->desired_goblets,&c->desired_instruments,&c->desired_paper,&c->desired_splints,
       &c->desired_thread,&c->desired_cloth,&c->desired_crutches,&c->desired_powder,
       &c->desired_buckets,&c->desired_soap,&c->desired_copies};
@@ -1065,10 +1082,9 @@ bool refreshNativeLocationDetailsCaches(int32_t siteId,int32_t id) {
   if(!refresh)return false;
   auto* site=df::world_site::find(siteId);
   if(!site)return false;
-  const auto found=std::lower_bound(site->buildings.begin(),site->buildings.end(),id,
-      [](const df::abstract_building* location,int32_t key){return location->id<key;});
-  if(found==site->buildings.end() || (*found)->id!=id)return false;
-  auto* contents=(*found)->getContents();
+  auto* const found=siteBuilding(*site,id);
+  if(!found)return false;
+  auto* contents=found->getContents();
   if(!contents)return false;
   // Native181042: refresh on entry/reentry only, retaining requested quantities
   // and recognition. Native initializer resets these scheduler fields afterward.

@@ -7,6 +7,10 @@ class color_ostream;
 }
 namespace df3d_management {
 void update(DFHack::color_ostream& out, uint64_t worldEpoch, bool saving);
+// Last resort for the caller's exception barrier around update(): ends the
+// request in flight, if any, as a failed request (an unknown outcome when it
+// may have written). Handler exceptions are normally caught inside update().
+void failRequest(DFHack::color_ostream& out);
 void stop();
 void printTiming(DFHack::color_ostream& out);
 bool printStockpilePreset(DFHack::color_ostream& out, int32_t id, int32_t preset);

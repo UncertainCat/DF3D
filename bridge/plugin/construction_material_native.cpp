@@ -29,6 +29,7 @@
 #undef max
 #include <cstring>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <vector>
 
@@ -57,8 +58,15 @@ struct Restore {
  df::world* world;int32_t generation;int8_t clear;uint8_t* frontier;
  std::vector<uint8_t> scratch;std::vector<Block> blocks;
  Restore(df::world* w,uint8_t* b):world(w),generation(w->pathfinder.pathstart),clear(w->pathfinder.pathclear),frontier(b+0x1bb3700),scratch(frontier,frontier+scratchBytes){
-  if(w->map.map_blocks.size()>250000)throw std::runtime_error("native scratch memory limit");
-  blocks.reserve(w->map.map_blocks.size());for(auto* block:w->map.map_blocks)if(block)blocks.push_back({block,block->path_cost});
+  // The flood rewrites per-tile path costs in whichever blocks it reaches, so
+  // every block's costs are saved (about 1 KiB each) and put back afterwards.
+  // The copy is the only limit: it is reserved in full before the native call,
+  // so running out of memory refuses here with nothing changed, and nothing
+  // after this point allocates for the snapshot. Native DF has no such limit
+  // and no text for it; the refusal carries no player message.
+  try {blocks.reserve(w->map.map_blocks.size());}
+  catch(const std::bad_alloc&) {throw std::runtime_error("native scratch memory limit");}
+  for(auto* block:w->map.map_blocks)if(block)blocks.push_back({block,block->path_cost});
  }
  ~Restore(){for(auto& b:blocks)b.block->path_cost=b.costs;std::memcpy(frontier,scratch.data(),scratchBytes);world->pathfinder.pathstart=generation;world->pathfinder.pathclear=clear;}
 };

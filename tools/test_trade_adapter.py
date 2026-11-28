@@ -27,7 +27,7 @@ dfhack={df2utf=function(s)return s end,translation={translateName=function(s)ret
  markForTrade=function(i,d)marked=marked+1;i.flags.in_job=true;table.insert(d.jobs.data,{id=100+marked,job_type=3});return true end},
  maps={isValidTilePos=function(p)return p.x~=nil and p.x>=0 end,getTileFlags=function(p)return {hidden=p.y==99}end,canWalkBetween=function(a,b)return a.x~=99 end}}
 function request(seq,action,depot_id,item_id,revision,requested,anyone,query,cursor)
- return {seq=seq,action=action,trade={depot_id=depot_id or 7,item_id=item_id or -1,expected_revision=revision or 0,requested=requested or -1,anyone=anyone or -1,query=query or '',cursor=cursor or 0}}
+ return {seq=seq,action=action,mark_write=function()write_marks=(write_marks or 0)+1 end,trade={depot_id=depot_id or 7,item_id=item_id or -1,expected_revision=revision or 0,requested=requested or -1,anyone=anyone or -1,query=query or '',cursor=cursor or 0}}
 end
 function populate(n)
  local rows={};items={};for i=1,n do rows[i]=item(i)end
@@ -37,14 +37,19 @@ end
 helper=lua.execute(Path('bridge/plugin/trade.lua').read_text())
 def call(seq=1,action=38,depot=7,item=-1,revision=0,requested=-1,anyone=-1,query='',cursor=0):
     return helper(lua.globals().request(seq,action,depot,item,revision,requested,anyone,query,cursor))
+def marks():
+    return lua.globals().write_marks or 0
 first=call()
+assert marks()==0 # a read declares no write
 assert len(first['depots'])==1 and first['caravans'][1]['id']==0
 assert first['caravans'][1]['days_remaining']==2
 revision=first['depots'][1]['revision']
 assert not call(action=40,revision=1,requested=1)['ok']
 assert not lua.globals().depot['trade_flags']['trader_requested']
+assert marks()==0 # a stale edit is refused before any write is declared
 changed=call(action=40,revision=revision,requested=1)
 assert changed['ok'] and changed['depots'][1]['requested']
+assert marks()==1 # the depot flag write was declared
 assert not call(action=40,revision=revision,requested=0)['ok']
 lua.execute('depot.jobs=vec({{id=12,job_type=2,worker={name="Broker"}},{id=13,job_type=3}})')
 assert call(action=39)['depots'][1]['broker']=='Broker'
@@ -63,8 +68,12 @@ assert not call(action=42,item=1)['ok']
 lua.execute('items[1].x=2;depot.stage=1')
 assert not call(action=42,item=1)['ok']
 lua.execute('depot.stage=3')
+before_bring=marks()
+assert before_bring==2 # two applied depot edits; no refusal above declared a write
 assert call(action=42,item=1)['ok']
+assert marks()==before_bring+1 # declared before the trade-hauling write
 assert not call(action=42,item=1)['ok'] and lua.globals().marked==1
+assert marks()==before_bring+1 # an ineligible item is refused without a declaration
 # Sparse search spans updates. ID rows retained in first slice are revalidated.
 lua.execute("populate(600);for i=2,600 do items[i].description='stone' end;items[600].description='wood last';reads=0")
 page=call(seq=50,action=41,query='wood')

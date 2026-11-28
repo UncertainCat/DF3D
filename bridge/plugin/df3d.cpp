@@ -1614,7 +1614,7 @@ command_result df3d_command(color_ostream& out, vector<string>& parameters) {
           if(parsed.ec!=std::errc{} || parsed.ptr!=raw.data()+raw.size() || id<0)return CR_WRONG_USAGE;
           const auto& mode=parameters[2];
           if(mode!="toggle" && mode!="seasonal-on" && mode!="seasonal-off")return CR_WRONG_USAGE;
-          if(!state.mapLoaded || df3d_session::saving())return CR_FAILURE;
+          if(!state.mapLoaded || !df::global::pause_state || !*df::global::pause_state || df3d_session::saving())return CR_FAILURE;
           auto* farm=virtual_cast<df::building_farmplotst>(df::building::find(id));
           const bool accepted=mode=="toggle"?df3d_production::toggleFarmFertilization(farm):
             df3d_production::setFarmSeasonalFertilization(farm,mode=="seasonal-on");
@@ -1631,7 +1631,7 @@ command_result df3d_command(color_ostream& out, vector<string>& parameters) {
             if(parsed.ec!=std::errc{} || parsed.ptr!=raw.data()+raw.size())return CR_WRONG_USAGE;
           }
           if(values[0]<0 || values[1]<0 || values[1]>3 || values[2]<-1 || values[2]>32767)return CR_WRONG_USAGE;
-          if(!state.mapLoaded || df3d_session::saving())return CR_FAILURE;
+          if(!state.mapLoaded || !df::global::pause_state || !*df::global::pause_state || df3d_session::saving())return CR_FAILURE;
           auto* farm=virtual_cast<df::building_farmplotst>(df::building::find(values[0]));
           const auto accepted=df3d_production::setFarmCrop(farm,values[1],values[2]);
           if(!accepted)return CR_FAILURE;
@@ -1831,7 +1831,7 @@ command_result df3d_command(color_ostream& out, vector<string>& parameters) {
           int32_t id=-1;const auto& raw=parameters[1];
           const auto parsed=std::from_chars(raw.data(),raw.data()+raw.size(),id);
           if(parsed.ec!=std::errc{} || parsed.ptr!=raw.data()+raw.size() || id<0)return CR_WRONG_USAGE;
-          if(!state.mapLoaded || df3d_session::saving())return CR_FAILURE;
+          if(!state.mapLoaded || !df::global::pause_state || !*df::global::pause_state || df3d_session::saving())return CR_FAILURE;
           auto* farm=df::building::find(id);
           if(parameters[0]=="farm-cancel-removal" && !virtual_cast<df::building_farmplotst>(farm))return CR_FAILURE;
           auto* tile=farm?Maps::getTileDesignation(farm->centerx,farm->centery,farm->z):nullptr;
@@ -2151,6 +2151,9 @@ command_result df3d_command(color_ostream& out, vector<string>& parameters) {
           const auto parsed=std::from_chars(text.data(),text.data()+text.size(),ids[i]);
           if(parsed.ec!=std::errc{} || parsed.ptr!=text.data()+text.size())return CR_WRONG_USAGE;
         }
+        // Preparing allocates occupations; the read-only variant needs no guard.
+        if(parameters[0]=="location-staff-prepare" &&
+           (!state.mapLoaded || !df::global::pause_state || !*df::global::pause_state || df3d_session::saving()))return CR_FAILURE;
         Json::Value value(Json::objectValue);
         if(parameters[0]=="location-staff-prepare")value["prepared"]=df3d_area::prepareNativeLocationStaff(ids[0],ids[1]);
         const auto observed=df3d_area::observeNativeLocationStaff(ids[0],ids[1]);value["valid"]=observed.has_value();
@@ -2252,6 +2255,7 @@ command_result df3d_command(color_ostream& out, vector<string>& parameters) {
           const auto parsed=std::from_chars(value.data(),value.data()+value.size(),ids[i]);
           if(parsed.ec!=std::errc{} || parsed.ptr!=value.data()+value.size())return CR_WRONG_USAGE;
         }
+        if(!state.mapLoaded || !df::global::pause_state || !*df::global::pause_state || df3d_session::saving())return CR_FAILURE;
         Json::Value value(Json::objectValue);
         value["refreshed"]=df3d_area::refreshNativeLocationDetailsCaches(ids[0],ids[1]);
         out.print("{}",Json::FastWriter().write(value));return CR_OK;
@@ -2305,6 +2309,7 @@ command_result df3d_command(color_ostream& out, vector<string>& parameters) {
           uint64_t revision=0;const auto& text=parameters[3];
           const auto parsed=std::from_chars(text.data(),text.data()+text.size(),revision);
           if(parsed.ec!=std::errc{} || parsed.ptr!=text.data()+text.size())return CR_WRONG_USAGE;
+          if(!state.mapLoaded || !df::global::pause_state || !*df::global::pause_state || df3d_session::saving())return CR_FAILURE;
           value["outcome"]=int(df3d_area::recognizeNativeLocation(ids[0],ids[1],revision));
         }
         out.print("{}",Json::FastWriter().write(value));return CR_OK;
@@ -3106,7 +3111,16 @@ DFhackCExport command_result plugin_onupdate(color_ostream& out) {
     // Include semantic management dispatch in the bridge's tick-budget measurement.
     const auto t0 = Clock::now();
     df3d_session::update(state.mapLoaded,state.mapLoaded?state.terrain.epoch():0);
-    df3d_management::update(out,state.terrain.epoch(),df3d_session::saving());
+    // A C++ exception must never unwind through DF's update. update() turns a
+    // handler's exception into a failed request itself; this barrier is for
+    // anything thrown outside a handler.
+    try {
+        df3d_management::update(out,state.terrain.epoch(),df3d_session::saving());
+    } catch(...) {
+        static bool warned=false;
+        if(!warned){warned=true;out.printerr("df3d: management update threw; the request in flight was failed (reported once)\n");}
+        try {df3d_management::failRequest(out);} catch(...) {}
+    }
     if(df3d_management::takeMutation())state.entityFullPending=true;
     int32_t managementX,managementY,managementZ;
     while(df3d_management::takeTerrainHint(managementX,managementY,managementZ))state.terrain.hintBlock(managementX>>4,managementY>>4,managementZ);

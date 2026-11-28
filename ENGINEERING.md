@@ -447,6 +447,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/smoke/install_connecti
 - The pinned Godot leaks two ObjectDB instances at separate-renderer shutdown
   (`godot-shutdown-objects`, described under Diagnostics classification). It is classified, not
   fixed.
+- Native adapter gates are per adapter, not uniform. Every adapter hashes routines it calls, but
+  only the roots that carry the PE timestamp and image-size check (and the adapters chained
+  from them) are tied to the executable's identity; the rest rely on routine hashes alone. Some
+  called routines are not hashed on the path that calls them and sit only behind a PE check,
+  where one exists on that path: the executable's operator new and sized delete (`0x1539690`,
+  `0x1539680`; expel, nobles draft, residents activity, work-order art draft and conditions),
+  the unit lookup `0x73b70` (creature health pages), `0xaa4730` (creature needs, personality
+  and preferences), the squad-order resolver `0x13cc1d0` on the Residents activity path, the
+  container clear helpers `0x6f850`, `0x66b70`, `0x6f7b0`, `0x6f750` and `0xbb9b0` in the
+  work-order condition cleanup, and `0x52c2b0`, `0xa94030`, `0xc3a4f0` and `0x71f30` where an
+  adapter calls them without repeating the hash another file holds. A same-build executable
+  whose bytes differ at one of these routines (a patch or a hook) would not be refused there.
 - Verification is scoped to DF 53.16 and the recorded workflows. It does not establish modded
   species or recipes, every item, portrait and viewport combination, or compatibility on a
   separate machine. Package smoke qualifies relocated install, startup and play only; individual
@@ -657,13 +669,52 @@ the channel.
   of a list (`read_ahead`, `read_ahead_pages`). A later identical submission adopts the predicted
   ticket instead of asking DF again. A prediction is never adopted across a later mutation or
   catalog claim, and an answered prediction that nobody adopts by the end of the poll that
-  received it is discarded.
+  received it is discarded. Predictions belong to the ticket the latest `submit()` returned and
+  pass to whichever ticket adopts one of them; `detach` withdraws the owner's predictions that
+  have not been sent, so DF never serves them. Only a prediction a later reader could still
+  adopt counts as already covering a request. A submission that continues a list from a
+  different `offset` or `cursor` than the fixed-step predictions assumed (the bridge may cut a
+  page short on its byte budget) withdraws those predictions; reading continues from the real
+  cursor.
 - Lost and unknown. A reply to a later request marks every earlier request still in flight as
   lost. A lost request and a pipelined ticket that times out both have an unknown outcome: the
-  ticket leaves the window, a late reply to it is ignored, and nothing is replayed.
+  ticket leaves the window, a late reply to it is ignored, and nothing is replayed. A reply
+  page is published only after its request ran, so a multi-page reply that fails to reassemble
+  is also lost, never a rejection; it carries the transfer's failure reason, which the service
+  passes on as `reason`.
+- Unknown outcome from the bridge. `ManagementState.outcome_unknown` marks a terminal Rejected
+  reply to a request that may have changed the game before it failed. The service publishes it
+  with the same `outcome: "unknown"` it uses for lost replies, with the bridge's message; the
+  bridge never runs the request again and refreshes the world. A failure before any write
+  stays a plain rejection. `bridge/plugin/mutation_outcome.h` holds the rules and
+  `management.cpp` the evidence, per request:
+  - A Lua helper calls `request.mark_write()` before its first direct write, and after a C++
+    mutator it called reported success. After the mark every non-success is unknown: a raised
+    error, a broken reply contract and a returned `ok=false`. Placement, queued-construction
+    edits and Track commits do not mark; they report their own `construction_outcome`, so a
+    partial placement stays Partial.
+  - A helper that raises or breaks its reply contract is unknown on any evidence of a write:
+    a mark, a change a C++ callback recorded, a placement helper or a synchronous area write.
+    A synchronous area write that returns `ok=false` with `work_unknown` is unknown.
+  - A native handler records a change (`mutated`) only for an applied or uncertain effect. A
+    mutation it rejects after recording one is unknown, which is how the families without an
+    outcome field of their own (work orders, levers, selection artwork) report it. The
+    per-domain Unknown outcomes are unchanged and still mapped by the service.
+  - A reply that fails validation or exceeds the 512 KiB mailbox capacity is replaced by a
+    minimal rejection, which is unknown when the request had changed the game. Stocks,
+    production and display replies are paged instead; every other family gets the explicit
+    size error.
+  - A pending request cut short by its 10 s limit, a save or a world change is unknown once it
+    has changed the game (a chunked placement that already placed something).
+  - A C++ exception that escapes a handler ends the request instead of unwinding through DF's
+    update. It is unknown for every mutation, because an unguarded handler leaves no record of
+    where it threw.
+  An unknown outcome is never stored as Pending: `update()` runs a pending request again.
 - Parked requests. The bridge runs a request only when its client's reply queue has room for a
   maximal reply. Otherwise the request parks unrun at the head of the queue. It runs when room
-  appears and is dropped unrun after 10 s, which its client reports as unknown.
+  appears and is dropped unrun after 10 s, which its client reports as unknown. A mailbox that
+  let a request wait out the 10 s is stalled: its following requests are dropped at once, until
+  it shows room again.
 - The mailbox layout and the management protocol version are part of this contract, so the
   bridge and the viewer must be updated together. Mismatched builds fail when the region is
   opened.
@@ -673,9 +724,22 @@ Limitations:
 - The transport has passed only the offline gate and the bridge compile lane. It has no
   protected live acceptance.
 - The bridge serve loop is not unit-tested. `tools/test_bridge_scheduling.cpp` covers the batch
-  and parking predicates, and `tools/test_client_mailbox.cpp` covers the mailbox.
+  and parking predicates, `tools/test_mutation_outcome.cpp` the unknown-outcome rules, and
+  `tools/test_client_mailbox.cpp` the mailbox. The places in `management.cpp` that apply those
+  rules are covered only by the bridge compile lane.
 - A request parked on one client's full reply queue holds every other client's requests for up
-  to 10 s.
+  to 10 s, once per stall.
+- Unknown-outcome evidence is only as good as its marks. A Lua helper that writes without
+  `mark_write()` and then returns `ok=false` is still reported as a rejection. Area helpers
+  rely on `work_unknown` for C++ mutators that fail part-way. The rollback of a failed queue
+  link or of a new area's initialisation is reported unknown although it restored the game.
+- Objects the bridge detaches from DF (deleted work orders, conditions and work details,
+  replaced area extents, assignment references) are never freed, because native sheets in the
+  DF window may still hold pointers to them. One loaded world may detach 4096 order objects,
+  256 work details and 1024 area objects; the edit that would exceed a bound is refused until
+  another world is loaded or DF restarts.
+- Unscoped work-order edits (`workshop_id` -1) are refused by the request validator. The Lua
+  work-order helper only observes orders; its unscoped read path has no sender in the viewer.
 
 ### Windows rendering backend
 
@@ -1933,6 +1997,12 @@ state are repeated here.
   not roll these back. Source: `fixtures/areas/native_location_staff_assignment.json`.
 - Toggling `recognized` in native DF does not change the religion's current priest or high-priest
   prompt, so recognition actions cannot be derived from that flag alone.
+- Recognition settles every step's compatibility gate, and every check that needs no random
+  draw, before it concludes the petition or applies thoughts; a refusal there changes nothing.
+  The effects then run in native order. What can still fail after the petition is concluded
+  depends on the draws themselves (the chosen deity's colour lists, the generated name word) or
+  on native lookups (the site link, the location profile, staff preparation), and is reported as
+  an unknown outcome.
 - Location value, DFHack profession-caption corrections and unit-appearance rules (forbidden-item
   clauses, dye mode, lazy raw-template expansion) are owned by `location_value_native.h`,
   `location_staff_native.cpp`, `appearance.cpp` and `appearance_template_native.h`.
@@ -2146,6 +2216,13 @@ Stop draw paths are recorded in those fixtures; bed appearance routines are in
   route-based group enablement, distance ordering, quantity and placement geometry are separate
   stages with separate owners. Material distances come from DF's native flood in
   `bridge/plugin/construction_material_native.cpp`.
+- The native flood rewrites per-tile path costs in the map blocks it reaches. Each distance query
+  therefore saves every allocated block's costs (about 1 KiB a block) and restores them
+  afterwards, so its transient memory and copy time grow with the embark: roughly 60 MB at
+  60,000 blocks and about 450 MB at the 460,000 blocks of a 16x16 embark 200 levels deep. There
+  is no block-count limit. If the copy cannot be allocated the query refuses before the native
+  call, with nothing changed and no player message (native DF has no such limit and no text for
+  it). Large embarks have not been measured.
 - Native quantity wrappers that borrow menu route data or have unrestored side effects are excluded;
   no build-menu-driven fallback exists.
 - Approved departures in construction: fresh Track distances per intent, a stable first-preview

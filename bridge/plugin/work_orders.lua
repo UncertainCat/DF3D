@@ -1,17 +1,10 @@
 -- Fixed work-order domain. DF alone authorizes orders and schedules their jobs.
--- HANDOFF to 01-U:
--- Item-condition panels must echo item_subtype, mat_type and mat_index on edits;
--- omitted subtype/material fields reset to -1. Traits are replaced when supplied.
--- A successful move reply no longer echoes the order; refresh the list/inspection.
--- Stated departures: native DF has no manager-order cap. DF3D refuses all
--- requests above 4,096 orders (including delete), and creation at capacity.
--- Delete refuses above 4,096 total dependencies before mutation. These bounded
--- work limits are unlikely in practice; native DF does not impose them.
+-- This helper only observes orders; native handlers own every order mutation.
+-- Stated departure: native DF has no manager-order cap. DF3D refuses all
+-- requests above 4,096 orders. This bounded work limit is unlikely in practice.
 local ORDER_CAP=4096
-local DELETE_DEPENDENCY_CAP=4096
--- Atomic work outside the shared step budget is bounded by ORDER_CAP: index
--- rebuild/receipt cleanup and move list hashing. Delete checks at most ORDER_CAP
--- vector lengths, then sweeps at most DELETE_DEPENDENCY_CAP dependencies twice.
+-- Atomic index rebuild/receipt cleanup outside the shared step budget is
+-- bounded by ORDER_CAP.
 local U,J,B=dfhack.units,dfhack.job,dfhack.buildings
 local receipts={};local receipt_counter=0
 local request_jobs
@@ -75,40 +68,6 @@ local function traits(c)
   if v[2]>=0 then out[#out+1]=v[1]..v[2] end
  end
  return out
-end
-local function parse_traits(keys)
- local out={flags1=0,flags2=0,flags3=0,flags4=0,flags5=0,reaction_class='',has_material_reaction_product='',metal_ore=-1,has_tool_use=-1,dye_color=-1}
- if #keys>256 then return nil end
- for _,key in ipairs(keys)do
-  if type(key)~='string' or #key>64 then return nil end
-  local word,bit=key:match('^f([1-5]):(%d+)$')
-  if word then
-   bit=tonumber(bit);if bit>31 then return nil end
-   local field='flags'..word;out[field]=out[field] | (1 << bit)
-  else
-   local prefix,value=key:match('^(%a+):(.+)$')
-   local field=({rc='reaction_class',rp='has_material_reaction_product',ore='metal_ore',tool='has_tool_use',dye='dye_color'})[prefix]
-   if not field then return nil end
-   if prefix=='rc' or prefix=='rp' then out[field]=value
-   else
-    if not value:match('^%d+$')then return nil end
-    value=tonumber(value)
-    if prefix=='ore' then
-     if not df.global.world.raws.inorganics or not df.global.world.raws.inorganics.all[value]then return nil end
-    elseif prefix=='tool' then
-     if not df.tool_uses or not df.tool_uses[value]then return nil end
-    elseif not df.global.world.raws.descriptors or not df.global.world.raws.descriptors.colors[value]then return nil end
-    out[field]=value
-   end
-  end
- end
- return out
-end
-local function apply_traits(c,values)
- for field,value in pairs(values)do
-  local word=tonumber(field:match('^flags(%d)$'))
-  if word and word<=3 then c[field].whole=value else c[field]=value end
- end
 end
 local detail_families={CustomReaction=1,SmeltOre=1,MeltMetalObject=1,TanAHide=1,
  ConstructBag=2,ConstructDoor=2,ConstructTable=2,ConstructBed=2,
@@ -206,12 +165,6 @@ local function task_key(row,ungrouped)
  end
  return table.concat(parts)
 end
-local function catalog()
- local job=builds[27]
- if job and job.error then return nil,job.error end
- if not job or job.phase~=0 then return nil,'Task catalog is building; refresh' end
- return job.rows
-end
 -- Each attempted material/itemdef combination yields, even if rejected. No UI templates.
 local function generate_tasks(job,add,step)
  local raws=df.global.world.raws
@@ -242,7 +195,7 @@ local function generate_tasks(job,add,step)
   groups[j+1]=row;step()
  end
  for _,g in ipairs(groups)do job.groups[#job.groups+1]=g end
- local seen={};job.by_key={};job.by_identity=seen
+ local seen={}
  local function emit(family,jt,sub,mt,mi,cat,flags,reaction,fallback)
   local g=type(family)=='table' and family or by_family[family]
   if type(jt)=='string' then jt=df.job_type[jt]end
@@ -265,7 +218,7 @@ local function generate_tasks(job,add,step)
    if not ok then error(name,0)end
    row.name=utf(name or fallback or '')
    if #row.reaction>64 then error('list row exceeds string cap',0)end
-   add(row);job.by_key[row.key]=row;g.count=g.count+1
+   add(row);g.count=g.count+1
    job.groups[1].count=job.groups[1].count+1
   end
   step()
@@ -446,14 +399,6 @@ local function generate_tasks(job,add,step)
   job.done=math.min(job.total,job.done+1);step()
  end
 end
-local function recipe_for(o)
- local job=builds[27]
- if not job or job.phase~=0 or job.error then return nil end
- return job.by_identity[task_key({group_type=-1,group_subtype=-1,group_custom=-1,
-  job_type=o.job_type,reaction=o.reaction_name or '',item_type=o.item_type,item_subtype=o.item_subtype,
-  mat_type=o.mat_type,mat_index=o.mat_index,material_category=o.material_category.whole,
-  encrust_flags=o.specflag.encrust_flags.whole},true)]
-end
 local function jobs(o)
  if not request_jobs then
   request_jobs={};local link=df.global.world.jobs.list.next
@@ -560,22 +505,6 @@ end
 local function reply(o,message)
  local v,err=inspect(o);if not v then return fail(err)end
  return {ok=true,message=message or 'Observed native work order',orders={v},active=#build_queue>0 or #estimate_queue>0}
-end
-local function workshop_valid(id,r)
- if id==-1 then return true end
- local b=df.building.find(id)
- return b and visible(b) and b:getBuildStage()==b:getMaxBuildStage() and r and r.families[family(b)]
-end
-local function cycles(from,to)
- local seen={};local stack={to};local count=0
- while #stack>0 do
-  local id=table.remove(stack);if id==from then return true end
-  if not seen[id]then
-   seen[id]=true;count=count+1;if count>4096 then return true end
-   local o=find(id);if o then for _,c in ipairs(o.order_conditions)do stack[#stack+1]=c.order_id end end
-  end
- end
- return false
 end
 -- List jobs yield at each source read, emitted row, merge move and filter test.
 -- Cached rows contain only scalar values, never DF objects.
@@ -991,129 +920,9 @@ local function handle(r)
   list_scan=nil
   return {ok=true,message='Observed work-order identities',orders=rows,choices=choices,next_cursor=cursor,total=r.action==20 and #all() or #scan.ids,list_revision=scan.revision,active=#build_queue>0 or #estimate_queue>0}
  end
- if r.action==22 and #all()>=ORDER_CAP then return fail('Work order count exceeds 4096-order cap')end
- if r.action==22 then
-  local rs,err=catalog();if not rs then return fail(err)end
-  local recipe=builds[27].by_key[a.recipe]
-  if not recipe then return fail('Recipe changed or is unavailable')end
-  if not workshop_valid(a.workshop_id==-2 and -1 or a.workshop_id,recipe)then return fail('Selected workshop cannot service this recipe')end
-  local o=df.manager_order:new()
-  task_fields(o,recipe)
-  o:assign{frequency=a.frequency<0 and df.workquota_frequency_type.OneTime or a.frequency,
-   amount_left=a.remaining<0 and 10 or a.remaining,amount_total=a.remaining<0 and 10 or a.remaining,workshop_id=a.workshop_id==-2 and -1 or a.workshop_id,
-   max_workshops=a.max_workshops<0 and 0 or a.max_workshops}
-  o.status.validated=false;o.status.active=false
-  o.id=df.global.world.manager_orders.manager_order_next_id
-  df.global.world.manager_orders.manager_order_next_id=o.id+1
-  all():insert('#',o);request_order_indices=nil;invalidate_estimates()
-  return reply(o,'Queued unvalidated work order; DF owns authorization')
- end
+ if r.action~=21 then return fail('Unsupported work-order action')end
  local o=find(a.id);if not o then return fail('Work order no longer exists')end
- if r.action==21 then return reply(o)end
- local observed,err
- if r.action==24 or (r.action==23 and (a.move or 0)~=0)then
-  observed={revision=revision(o),position=request_order_indices[o.id]}
- else observed,err=inspect(o)end
- if not observed then return fail(err)end
- if a.expected_revision~=observed.revision then return fail('Work order changed; inspect again before editing')end
- if r.action==24 then
-  local dependencies=0
-  for _,other in ipairs(all())do
-   dependencies=dependencies+#other.order_conditions
-   if dependencies>DELETE_DEPENDENCY_CAP then return fail('Delete exceeds 4096-dependency sweep cap')end
-  end
-  local count=1
-  for _,other in ipairs(all())do for _,c in ipairs(other.order_conditions)do if c.order_id==o.id then count=count+1 end end end
-  if count>(r.retire_capacity or 0)then return fail('Deleted-order capacity reached; restart DF')end
-  local retired={}
-  for _,other in ipairs(all())do
-   for i=#other.order_conditions-1,0,-1 do local c=other.order_conditions[i]
-    if c.order_id==o.id then retired[#retired+1]=c;other.order_conditions:erase(i)end
-   end
-  end
-  retired[#retired+1]=o;all():erase(observed.position);receipts[o.id]=nil;request_order_indices=nil;invalidate_estimates()
-  return {ok=true,message='Work order deleted; generated jobs retained',retired=retired}
- end
- if r.action==23 and (a.move or 0)~=0 then
-  if a.move~=-1 and a.move~=1 then return fail('Invalid work-order move')end
-  if (a.expected_list_revision or 0)==0 or a.expected_list_revision~=list_revision()then return fail('List changed; refresh')end
-  if a.remaining~=-1 or a.frequency~=-1 or a.workshop_id~=-2 or a.max_workshops~=-1 or (a.input_index or -1)~=-1 or (a.traits and #a.traits>0) or (a.mat_type or -1)~=-1 or (a.mat_index or -1)~=-1 or (a.encrust_flags or -1)~=-1 then return fail('Move must be an exclusive update')end
-  local pos=observed.position;local target=pos+a.move
-  if target<0 or target>=#all()then return fail('Neighbor changed; inspect again')end
-  local neighbor=all()[target]
-  if not neighbor or neighbor.id~=a.expected_neighbor then return fail('Neighbor changed; inspect again')end
-  all():erase(pos);all():insert(pos+a.move,o);request_order_indices=nil;invalidate_estimates()
-  return {ok=true,message='Work order moved'}
- end
- if (r.action==23 or r.action==25) and not observed.editable then return fail(observed.reason)end
- if r.action==23 and (a.input_index or -1)>=0 then
-  if a.remaining~=-1 or a.frequency~=-1 or a.workshop_id~=-2 or a.max_workshops~=-1 or (a.traits and #a.traits>0) then return fail('Details must be an exclusive update')end
-  local f=o.items and a.input_index<#o.items.elements and o.items.elements[a.input_index]
-  local kind=detail_kind(o)
-  if not f or not(kind==2 or kind==3 or kind==5 or kind==6)then return fail('Order has no editable material input')end
-  if (a.encrust_flags or -1)>=0 and (kind~=5 or (a.encrust_flags & ~1092)~=0)then return fail('Invalid gem decoration flags')end
-  if ((a.mat_type or -1)>=0 or (a.mat_index or -1)>=0) and not dfhack.matinfo.decode(a.mat_type,a.mat_index or -1)then return fail('Unknown native material')end
-  if (a.mat_type or -1)>=0 or (a.mat_index or -1)>=0 then
-   f.job_details_mat_type=a.mat_type or -1;f.job_details_mat_index=a.mat_index or -1
-   f.job_details_flags.have_set_job_details=true
-  end
-  if (a.encrust_flags or -1)>=0 then o.specflag.encrust_flags.whole=a.encrust_flags end
- elseif r.action==23 then
-  if a.remaining<0 and a.frequency<0 and a.workshop_id==-2 and a.max_workshops<0 then return reply(o,'No work-order fields changed')end
-  local total=o.amount_total
-  if a.remaining>=0 then
-   if #observed.generated_jobs>0 then return fail('Finish generated jobs before changing remaining work')end
-   if (a.remaining==0 or o.amount_total==0) and o.amount_total~=o.amount_left then return fail('Cannot change finite/indefinite mode after work completed')end
-   total=a.remaining==0 and 0 or o.amount_total-o.amount_left+a.remaining
-   if total>32767 then return fail('Total quantity would overflow native int16')end
-  end
-  if a.workshop_id>=0 then local rs,why=catalog();if not rs then return fail(why)end;if not workshop_valid(a.workshop_id,recipe_for(o))then return fail('Workshop restriction unsupported for this order')end end
-  if a.remaining>=0 then o.amount_total=total;o.amount_left=a.remaining end
-  if a.frequency>=0 then o.frequency=a.frequency end
-  if a.workshop_id~=-2 then o.workshop_id=a.workshop_id end
-  if a.max_workshops>=0 then o.max_workshops=a.max_workshops end
- elseif r.action==25 then
-  local conditions=a.condition_kind==0 and o.item_conditions or o.order_conditions
-  local existing=a.condition_index>=0 and a.condition_index<#conditions and conditions[a.condition_index] or nil
-  if a.condition_index>=0 and not existing then return fail('Condition identity changed')end
-  if a.remove_condition then
-   if not existing then return fail('Condition identity changed')end
-   if (r.retire_capacity or 0)<1 then return fail('Deleted-order capacity reached; restart DF')end
-   conditions:erase(a.condition_index);invalidate_estimates();o.status.validated=false;o.status.active=false
-   local result=reply(o,'Condition removed; awaiting native reevaluation');result.retired={existing};return result
-  end
-  if existing and a.condition_kind==1 and (existing.condition<0 or existing.condition>1)then return fail('Unsupported custom condition is read only')end
-  do
-   if not existing and #o.item_conditions+#o.order_conditions>=64 then return fail('Condition limit reached')end
-   if a.condition_kind==0 then
-    if a.item_type < -1 or a.item_type>df.item_type._last_item then return fail('Unknown native item type')end
-    if (a.item_subtype or -1)>=0 and (a.item_type<0 or a.item_subtype>=dfhack.items.getSubtypeCount(a.item_type))then return fail('Unknown native item subtype')end
-    local values=a.traits~=nil and parse_traits(a.traits) or nil
-    if a.traits~=nil and not values then return fail('Unknown condition trait')end
-    if ((a.mat_type or -1)>=0 or (a.mat_index or -1)>=0) and (not existing or existing.mat_type~=(a.mat_type or -1) or existing.mat_index~=(a.mat_index or -1)) and not dfhack.matinfo.decode(a.mat_type,a.mat_index or -1)then return fail('Unknown native material')end
-    local c=existing or df.manager_order_condition_item:new()
-    if not existing then
-     c:assign{item_subtype=-1,mat_type=-1,mat_index=-1,metal_ore=-1,min_dimension=-1,reaction_id=-1,has_tool_use=-1,dye_color=-1}
-    end
-    c.item_type=a.item_type;c.compare_type=a.compare;c.compare_val=a.threshold
-    -- 01-U: item-condition edits must echo subtype/material; omitted values reset to -1.
-    c.item_subtype=a.item_subtype or -1;c.mat_type=a.mat_type or -1;c.mat_index=a.mat_index or -1
-    if values then apply_traits(c,values)end
-    if not existing then
-     if #conditions==0 and o.frequency==df.workquota_frequency_type.OneTime then o.frequency=df.workquota_frequency_type.Daily end
-     conditions:insert('#',c)
-    end
-   else
-    if not find(a.target_order) or cycles(o.id,a.target_order)then return fail('Dependency target missing or would form a cycle')end
-    for i,c in ipairs(conditions)do if i~=a.condition_index and c.order_id==a.target_order then return fail('Duplicate order dependency')end end
-    local c=existing or df.manager_order_condition_order:new();c.order_id=a.target_order;c.condition=a.dependency;c.flags.satisfied=false
-    if not existing then conditions:insert('#',c)end
-   end
-  end
- else return fail('Unsupported work-order action')end
- -- Preserve outstanding jobs/counters/filters; only DF may reauthorize edited intent.
- o.status.validated=false;o.status.active=false;invalidate_estimates()
- return reply(o,'Order changed; awaiting native reevaluation and authorization')
+ return reply(o)
 end
 
 local inline_request

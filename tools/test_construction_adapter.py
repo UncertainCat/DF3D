@@ -1402,7 +1402,18 @@ class Adapter(unittest.TestCase):
             args['native_material_recipe']=self.lua.eval("function(t,s,c,n)assert(n~=nil);return {status=0,recipes={{count_required=n//4+1}}}end")
         if 'native_material_recipe' not in args:
             args['native_material_recipe']=synthetic_native_recipe(self.lua)
+        args.setdefault('mark_write',self.mark_write())
         return self.helper(self.lua.table_from(args,recursive=True))
+
+    def mark_write(self):
+        # Records the dispatcher's write declaration; on_mark observes state at that moment.
+        if getattr(self,'_mark_lua',None) is not self.lua:
+            self._mark_lua=self.lua
+            self._mark_fn=self.lua.eval('function() marks=(marks or 0)+1;if on_mark then on_mark() end end')
+        return self._mark_fn
+
+    def marks(self):
+        return self.lua.globals().marks or 0
 
     def finish(self, **kw):
         self.seq+=1
@@ -2810,6 +2821,7 @@ class Adapter(unittest.TestCase):
         self.assertTrue(result['ok'],result['message'])
         self.assertEqual(chunks,[128]*8)
         self.assertEqual((result['placed'],result['skipped'],result['first_building']),(1024,0,101))
+        self.assertEqual(self.marks(),0)  # Place reports its own outcome; it declares no write.
         dirty=self.call(definition='Construction:Stairs',width=16,height=16,depth=4)
         self.assertEqual(dirty['build_phase'],1)
         self.assertEqual(dirty['list_revision'],row['expected_list_revision'])
@@ -2847,6 +2859,7 @@ class Adapter(unittest.TestCase):
                     self.assertFalse(result['ok'])
                     self.assertEqual(result['message'],'Painted 256 of 600; Selected material was taken during placement')
                     self.assertEqual((result['placed'],result['chunk_placed']),(256,0))
+                    self.assertEqual(self.marks(),0)  # Partial placement stays a definite Partial.
                 elif mode=='occupied':
                     self.lua.execute("occupied['16:8:0']=true")
                     while result['pending']:result=self.call(**args)
@@ -2854,6 +2867,7 @@ class Adapter(unittest.TestCase):
                     self.assertEqual((result['placed'],result['skipped']),(256,0))
                     self.assertEqual(result['message'],'Painted 256 of 600; Building present')
                     self.assertEqual(len(self.lua.globals().created),256)
+                    self.assertEqual(self.marks(),0)  # Partial placement stays a definite Partial.
                 else:
                     self.reset()
                     result=self.call(**args)
@@ -3109,6 +3123,48 @@ class Adapter(unittest.TestCase):
         self.assertEqual(self.finish(action=6)['message'],'Native construction removal designated')
         self.lua.execute('valid=false')
         self.refusal('Construction tile is hidden or outside the map',action=6)
+
+    def test_removal_write_declarations(self):
+        self.lua.execute('''building={id=1,centerx=0,centery=0,z=0,jobs={},getType=function()return df.building_type.Chair end,
+          getSubtype=function()return -1 end,getBuildStage=function()return 0 end,getMaxBuildStage=function()return 1 end}
+          df.building={find=function()return building end};marked=false;cancel=true;writes=0
+          dfhack.buildings.markedForRemoval=function()return marked end
+          dfhack.buildings.deconstruct=function()writes=writes+1;return cancel end
+          dfhack.buildings.getName=function()return ''end
+          df.job_type=df.job_type or {};df.job_type.DestroyBuilding=999
+          dfhack.job={removeJob=function(j)writes=writes+1;table.remove(building.jobs,1);marked=false end}
+          dfhack.constructions={findAtTile=function()return terrain end,designateRemove=function(p)writes=writes+1;return designate,false end}
+          on_mark=function()writes_at_mark=writes end''')
+        g=self.lua.globals()
+        def declared(expected, **kw):
+            before=self.marks();g.writes_at_mark=-1;writes=g.writes
+            result=self.finish(**kw)
+            self.assertEqual(self.marks()-before,expected,kw)
+            if expected: self.assertEqual(g.writes_at_mark,writes,kw)  # Declared before the write.
+            return result
+        self.assertTrue(declared(0,action=3,building_id=1)['ok'])  # Inspection is a read.
+        self.assertFalse(declared(0,action=4,definition='Bed',building_id=1)['ok'])
+        g.marked=True
+        self.assertFalse(declared(0,action=4,building_id=1)['ok'])
+        g.marked=False
+        self.lua.execute('building.getType=function()return df.building_type.Stockpile end')
+        self.assertFalse(declared(0,action=4,definition='Stockpile',building_id=1)['ok'])
+        self.lua.execute('building.getType=function()return df.building_type.Chair end')
+        self.assertTrue(declared(1,action=4,building_id=1)['removing'])
+        g.cancel=False
+        self.assertEqual(declared(1,action=4,building_id=1)['message'],'Native deconstruction queued')
+        self.assertTrue(declared(0,action=4,building_id=1,cancel_removal=True)['ok'])  # No removal job: no write.
+        self.lua.execute('building.jobs={{job_type=999},{job_type=1}};marked=true')
+        self.assertFalse(declared(1,action=4,building_id=1,cancel_removal=True)['removing'])
+        self.assertEqual(g.writes,3)
+        self.assertFalse(declared(0,action=6)['ok'])  # No completed construction.
+        self.lua.execute('terrain={flags={}};designate=true')
+        self.assertTrue(declared(1,action=6)['removing'])
+        g.designate=False  # A rejected native designation after the declaration is reported unknown.
+        self.assertFalse(declared(1,action=6)['ok'])
+        self.lua.execute('valid=false')
+        self.assertFalse(declared(0,action=6)['ok'])
+        self.assertFalse(declared(0,action=5)['ok'])
 
 
 class Lane(unittest.TestCase):

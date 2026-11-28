@@ -101,6 +101,7 @@ J.removeJob=function(j)
  jobs[j.id]=nil;j:delete();return true
 end
 function counts()return filters_alive,jobs_alive,refs_alive end
+marks=0
 ''')
 adapter = lua.execute((Path(__file__).resolve().parents[1] / 'bridge/plugin/production.lua').read_text())
 lua.globals().adapter = adapter
@@ -128,7 +129,7 @@ local function req(action,p)
   end
   error('Missing injected requirements')
  end
- return adapter{action=action,seq=seq,production=p or {},workshop_requirements=native_requirements,workshop_task_templates=native_builtins,workshop_task_categories=function()return {}end,workshop_caption_matches=function(a,b)return a:lower():find(b:lower(),1,true)~=nil end,workshop_caption_less=function(a,b)return a:lower()<b:lower() end,workshop_caption=function(j)return 'Native task '..j.job_type end,workshop_reactions=function(id)if id~=2 then return {} end;return {{raw_index=0,code=reaction.code,caption='Native task 99',available=not unavailable_reaction,objection=unavailable_reaction and '[Requires fixture reagent]' or ''}}end}
+ return adapter{action=action,seq=seq,production=p or {},mark_write=function()marks=marks+1 end,workshop_requirements=native_requirements,workshop_task_templates=native_builtins,workshop_task_categories=function()return {}end,workshop_caption_matches=function(a,b)return a:lower():find(b:lower(),1,true)~=nil end,workshop_caption_less=function(a,b)return a:lower()<b:lower() end,workshop_caption=function(j)return 'Native task '..j.job_type end,workshop_reactions=function(id)if id~=2 then return {} end;return {{raw_index=0,code=reaction.code,caption='Native task 99',available=not unavailable_reaction,objection=unavailable_reaction and '[Requires fixture reagent]' or ''}}end}
 end
 local list=req(15,{cursor=0,query='#0'})
 assert(list.ok and #list.buildings==1 and list.buildings[1].id==0,'ID zero and numeric search')
@@ -207,7 +208,7 @@ local function req(action,p)
   end
   error('Missing injected requirements')
  end
- return adapter{action=action,seq=seq,production=p or {},workshop_requirements=native_requirements,workshop_task_templates=native_builtins,workshop_task_categories=function()return {}end,workshop_caption_matches=function(a,b)return a:lower():find(b:lower(),1,true)~=nil end,workshop_caption_less=function(a,b)return a:lower()<b:lower() end,workshop_caption=function(j)return 'Native task '..j.job_type end,workshop_reactions=function(id)if id~=2 then return {} end;return {{raw_index=0,code=reaction.code,caption='Native task 99',available=not unavailable_reaction,objection=unavailable_reaction and '[Requires fixture reagent]' or ''}}end}
+ return adapter{action=action,seq=seq,production=p or {},mark_write=function()marks=marks+1 end,workshop_requirements=native_requirements,workshop_task_templates=native_builtins,workshop_task_categories=function()return {}end,workshop_caption_matches=function(a,b)return a:lower():find(b:lower(),1,true)~=nil end,workshop_caption_less=function(a,b)return a:lower()<b:lower() end,workshop_caption=function(j)return 'Native task '..j.job_type end,workshop_reactions=function(id)if id~=2 then return {} end;return {{raw_index=0,code=reaction.code,caption='Native task 99',available=not unavailable_reaction,objection=unavailable_reaction and '[Requires fixture reagent]' or ''}}end}
 end
 local function refusal(action,p,message)
  local result=req(action,p)
@@ -345,6 +346,75 @@ refusal(16,{building_id=3},'Mixed-biome farm is not supported')
 dfhack.maps.getTileFlags=flags;farm.x2=35
 refusal(16,{building_id=3},'Farm exceeds supported 31 by 31 inspector')
 farm.x1=nil;farm.x2=nil;farm.y1=nil;farm.y2=nil
+freed()
+""")
+lua.execute(r"""
+-- Write declarations: refusals and reads stay definite; the first world write is declared first.
+local seq=2000
+local function req(action,p,extra)
+ seq=seq+1;marks=0
+ local function native_requirements(job,building_id)
+  local source=recipes.jobs_workshop[building_id+1]
+  for _,entry in ipairs(source or {})do
+   if entry.job_fields.job_type==job.job_type then
+    for _,input in ipairs(entry.items)do
+     local f=df.job_item.new();f:assign(source.defaults or {});f:assign(input);job.job_items.elements:insert('#',f)
+    end
+    return
+   end
+  end
+  error('Missing injected requirements')
+ end
+ local r={action=action,seq=seq,production=p or {},workshop_requirements=native_requirements,workshop_task_templates=native_builtins,
+  workshop_task_categories=function()return {}end,workshop_caption_less=function(a,b)return a:lower()<b:lower() end,
+  workshop_caption=function(j)return 'Native task '..j.job_type end,workshop_reactions=function()return {} end}
+ r.mark_write=function()marks=marks+1;if on_mark then on_mark() end end
+ for k,v in pairs(extra or {})do r[k]=v end
+ return adapter(r)
+end
+local function freed()
+ local f,j,r=counts();assert(f==0 and j==0 and r==0,'all job, filter and holder allocations freed')
+end
+local recipe=req(16,{building_id=0}).recipes[1].key
+assert(marks==0,'inspection is a read')
+assert(not req(17,{building_id=0,recipe='builtin:999:-1'}).ok and marks==0,'refused queue declares no write')
+assert(not req(17,{building_id=99,recipe=recipe}).ok and marks==0,'missing building declares no write')
+local jobs_at_mark
+on_mark=function()jobs_at_mark=#carp.jobs end
+local queued=req(17,{building_id=0,recipe=recipe,repeat_job=0})
+assert(queued.ok and marks==1 and jobs_at_mark==0 and #carp.jobs==1,'queue declares its write before inserting the job')
+on_mark=nil
+-- Post-link inspection failure: the job stays linked and the write was already declared.
+local marks_at_raise
+local ok,err=pcall(req,17,{building_id=0,recipe=recipe,repeat_job=0},{workshop_caption=function(j)
+ if j.id>=0 then marks_at_raise=marks;error('fixture caption failure') end
+ return 'Native task '..j.job_type
+end})
+assert(not ok and marks_at_raise==1 and #carp.jobs==2 and carp.jobs[1].id>=0,'raised inspect leaves the linked job and the declaration')
+local j=carp.jobs[0]
+assert(not req(18,{building_id=0,job_id=999,repeat_job=1,suspend=-1}).ok and marks==0,'missing job declares no write')
+assert(req(18,{building_id=0,job_id=j.id,repeat_job=-1,suspend=-1}).ok and marks==0,'no flag edit declares no write')
+local repeat_at_mark
+on_mark=function()repeat_at_mark=j.flags['repeat'] end
+assert(req(18,{building_id=0,job_id=j.id,repeat_job=1,suspend=-1}).ok and marks==1 and repeat_at_mark==false and j.flags['repeat'],'flag edit declared before the write')
+on_mark=nil
+j.worker={id=7}
+assert(req(18,{building_id=0,job_id=j.id,repeat_job=-1,suspend=1}).ok and marks==1 and not j.worker,'suspend declares its write')
+assert(req(18,{building_id=0,job_id=j.id,repeat_job=-1,suspend=0}).ok and marks==1)
+-- Native mutator callbacks: declared only after they report an applied change.
+local marks_in_callback
+local function mutator(applied)return function()marks_in_callback=marks;return applied end end
+assert(not req(18,{building_id=0,job_id=j.id,expected_previous_job_id=1},{workshop_move_up=mutator(false)}).ok and marks==0,'rejected move declares no write')
+assert(req(18,{building_id=0,job_id=j.id,expected_previous_job_id=1},{workshop_move_up=mutator(true)}).ok and marks_in_callback==0 and marks==1,'applied move declared after the callback')
+assert(not req(18,{building_id=0,job_id=j.id,priority=1,expected_priority=0},{workshop_priority=mutator(false)}).ok and marks==0,'rejected priority declares no write')
+assert(req(18,{building_id=0,job_id=j.id,priority=1,expected_priority=0},{workshop_priority=mutator(true)}).ok and marks_in_callback==0 and marks==1,'applied priority declared after the callback')
+local remove=dfhack.job.removeJob;local marks_at_remove
+dfhack.job.removeJob=function(job)marks_at_remove=marks;return remove(job)end
+while #carp.jobs>0 do
+ marks_at_remove=nil
+ assert(req(18,{building_id=0,job_id=carp.jobs[0].id,cancel=true}).ok and marks_at_remove==1 and marks==1,'cancel declared before removal')
+end
+dfhack.job.removeJob=remove
 freed()
 """)
 print('PRODUCTION_ADAPTER PASS')

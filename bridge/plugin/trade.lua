@@ -69,6 +69,7 @@ return function(request)
  if request.action==40 then
   if a.expected_revision~=revision(d) then return {ok=false,message='Depot settings changed; refresh before editing'} end
   if not ready(d) then return {ok=false,message='Depot is incomplete or being removed'} end
+  if a.requested~=-1 or a.anyone~=-1 then request.mark_write() end
   if a.requested~=-1 then
    d.trade_flags.trader_requested=a.requested==1
    if a.requested==0 then
@@ -83,6 +84,7 @@ return function(request)
  elseif request.action==42 then
   local item=df.item.find(a.item_id)
   if not ready(d) or not item or not eligible(item,d) then return {ok=false,message='Depot or selected goods are no longer available for trade hauling'} end
+  request.mark_write()
   if not dfhack.items.markForTrade(item,d) then return {ok=false,message='DF could not create the trade hauling job'} end
   result.message='Bring-to-depot job created; dwarves will haul when the game runs'
  elseif request.action==41 then

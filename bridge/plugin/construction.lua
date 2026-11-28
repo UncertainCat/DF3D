@@ -1395,7 +1395,8 @@ return function(r)
         if not visible(p) then result=fail('Construction tile is hidden or outside the map')
         else local c=dfhack.constructions.findAtTile(p)
             if not c or c.flags.top_of_wall then result=fail('No removable completed construction at this tile')
-            else local ok=dfhack.constructions.designateRemove(p)
+            else r.mark_write()
+                local ok=dfhack.constructions.designateRemove(p)
                 result={ok=ok,terrain_construction=true,build_stage=1,max_stage=1,removing=ok,message=ok and 'Native construction removal designated' or 'Native construction removal rejected'}
             end
         end
@@ -1419,11 +1420,13 @@ return function(r)
             -- job cancellation unlinks its holder/worker references as well.
             local target
             for _,job in ipairs(b.jobs) do if job.job_type==df.job_type.DestroyBuilding then target=job;break end end
-            if target then dfhack.job.removeJob(target) end
+            if target then r.mark_write();dfhack.job.removeJob(target) end
             result=inspect(b)
         elseif B.markedForRemoval(b) then result=fail('Already marked for removal')
-        elseif B.deconstruct(b) then result={ok=true,building_id=r.building_id,building_key=r.definition,removing=true,message='Unbuilt construction cancelled'}
-        else result=inspect(b);result.message='Native deconstruction queued' end
+        else r.mark_write()
+            if B.deconstruct(b) then result={ok=true,building_id=r.building_id,building_key=r.definition,removing=true,message='Unbuilt construction cancelled'}
+            else result=inspect(b);result.message='Native deconstruction queued' end
+        end
     else local d=by_key[r.definition]
         if not d or not d.supported then result=fail(d and d.reason or 'Building definition is not supported')
         elseif r.action==63 then result=materials(r,d)

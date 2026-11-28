@@ -1,6 +1,7 @@
 #pragma once
 #include "siege_controls_native.h"
 #include "siege_body.h"
+#include "item_flag_mask.h"
 #include "ammunition_assignment_native.h"
 #include "df/buildingitemst.h"
 #include "df/item.h"
@@ -59,7 +60,7 @@ inline std::optional<std::array<int32_t,4>> siegeAmmunition(df::building* buildi
     constexpr uint64_t excluded=UINT64_C(0x800000000)|0x20|0x10|0x10000|0x400|0x800|0x400000|0x200000|0x800000|2|0x80000|0x2000|0x80;
     for(auto* item:world.items.other.AMMO) {
         if(!item)return {};
-        if(!reinterpret_cast<Check>(base+0xc93380)(item) || (item->flags.whole&excluded) || !item->isAmmoClass(&ammoClass))continue;
+        if(!reinterpret_cast<Check>(base+0xc93380)(item) || itemFlagsMatch(item->flags.whole,item->flags2.whole,excluded) || !item->isAmmoClass(&ammoClass))continue;
         int16_t x=-30000,y=-30000,z=-30000;
         reinterpret_cast<Position>(base+0xc8baa0)(item,&x,&y,&z);
         if(x==-30000)continue;

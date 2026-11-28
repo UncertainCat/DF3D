@@ -73,6 +73,7 @@
 #include "management_util.h"
 #include "management_helpers.h"
 #include "management_result_contract.h"
+#include "mutation_outcome.h"
 #include "retry_backoff.h"
 #include "builder_schedule.h"
 #include "construction_effects.h"
@@ -187,6 +188,9 @@ uint64_t rejectedRequests = 0;
 uint64_t undeliveredReplies = 0, parkedDropped = 0;
 std::vector<uint8_t> parkedRequest;
 std::chrono::steady_clock::time_point parkedSince;
+// The client whose request last waited out the parked limit. Its mailbox gets
+// no further wait until it shows room again.
+uint64_t stalledClient = 0;
 uint32_t captureSweep = 0;
 std::unique_ptr<sh::ClientMailbox> openMailbox(uint64_t id) {
   return sh::ClientMailbox::open(m::kManagementRegionName,
@@ -205,7 +209,13 @@ df3d_area::RoomUndoReceipt roomUndo;
 uint64_t executionSerial = 0;
 ManagementHelpers helpers;
 std::chrono::steady_clock::time_point requestStarted;
-// Borrowed native pointers are retained for the entire DLL lifetime, including reloads.
+// Objects the bridge detached from DF (deleted orders, conditions and work
+// details, replaced area extents and assignment references) are never freed:
+// native sheets and widgets in the DF window may still hold borrowed pointers
+// to them, and nothing here can tell when they let go. These arrays record
+// what one loaded world has detached and bound how much it can leak; the
+// mutation that would exceed a bound is refused. forgetRetired() empties the
+// record, without freeing anything, when the world changes.
 std::array<void*,4096> workOrderHolding{};
 size_t workOrderHoldingCount=0;
 std::array<void*,256> workDetailHolding{};
@@ -214,6 +224,15 @@ std::array<void*,1024> areaHolding{};
 size_t areaHoldingCount=0,areaHoldingBytes=0;
 void* areaPaintRetired=nullptr;
 bool areaPaintCommitted=false;
+// The bounds above are per loaded world. Forgetting the pointers frees nothing,
+// so it cannot release an object DF still references; the objects stay
+// allocated exactly as before. Slots are cleared because the work-detail
+// adapter requires an empty slot before it retires into it.
+void forgetRetired() {
+  workOrderHolding.fill(nullptr);workOrderHoldingCount=0;
+  workDetailHolding.fill(nullptr);workDetailHoldingCount=0;
+  areaHolding.fill(nullptr);areaHoldingCount=0;areaHoldingBytes=0;
+}
 bool citizenRecalcPending=false;
 uint64_t citizenHelperGeneration=0;
 uint32_t citizenRecalcDone=0,citizenRecalcTotal=0;
@@ -305,8 +324,22 @@ TradeState trade;
 struct ActionTiming { uint64_t count=0,last=0,max=0; };
 std::array<ActionTiming,size_t(m::ManagementAction::MAX)+1> actionTimings{};
 bool mutated = false;
-// Safe-point request-local evidence; reset before every command.
-bool citizenWriteStarted = false;
+// Evidence about the request being served, for mutation_outcome.h. Reset when
+// a request is accepted and kept while it stays pending.
+// requestWriteStarted: a helper declared its first write to game state (Lua
+// mark_write, a native adapter's write flag).
+bool requestWriteStarted = false;
+// changedEarlier: an earlier update of this still-pending request changed DF.
+bool changedEarlier = false;
+// opaqueWork: work ran whose effects cannot be observed if it fails.
+bool opaqueWork = false;
+// The terminal reply reports an unknown outcome: the request may have changed
+// the game and must not be repeated. Only meaningful with status Rejected.
+bool outcomeUnknown = false;
+// The handler composed a refusal that stands although it changed DF (a partial
+// placement, a rolled-back creation), or the request never reached a handler.
+bool definiteRefusal = false;
+void resetOutcome() { requestWriteStarted=changedEarlier=opaqueWork=outcomeUnknown=definiteRefusal=false; }
 bool terrainConstructed = false, terrainHint = false;
 int32_t hintX = 0, hintY = 0, hintZ = 0;
 std::deque<std::array<int32_t,3>> areaHints;
@@ -968,7 +1001,6 @@ void clearResult() {
   production = {};
   workOrders = {};
   citizens = {};
-  citizenWriteStarted=false;
   reports = {};
   creature = {};
   agreements = {};
@@ -1013,6 +1045,23 @@ std::vector<flatbuffers::Offset<m::WorkOrderArtRow>> rows;
       return m::CreateWorkOrderArtState(b,a.page,b.CreateString(text(a.caption)),b.CreateVector(rows),a.listRevision,a.total,a.nextCursor,a.hovered,preview,draft,description,namePage);
 }
 
+// The request's evidence of a write, in the terms of mutation_outcome.h.
+df3d_outcome::Evidence outcomeEvidence() {
+  return {requestWriteStarted,mutated || changedEarlier || construction.placed!=0,opaqueWork};
+}
+// Makes the reply being built a terminal unknown outcome. The request is not
+// run again and the world is refreshed.
+void reportUnknown() {
+  status=m::ManagementStatus::Rejected;outcomeUnknown=true;definiteRefusal=false;mutated=true;
+}
+// Applies a mutation_outcome.h verdict to a reply that did not succeed.
+void reportFailure(df3d_outcome::Report report) {
+  if(report==df3d_outcome::Report::Unknown){reportUnknown();return;}
+  status=m::ManagementStatus::Rejected;outcomeUnknown=false;definiteRefusal=true;
+}
+// An uncertain draft write is terminal: Rejected with `mutated` set, which
+// publish() reports as an unknown outcome. It is never left Pending, because
+// update() runs a pending request again.
 void processSelectionDraft(int x,int y,int z,const m::SelectionArtRequest& request,bool writing) {
   bool uncertain=false;
   try {
@@ -1035,7 +1084,7 @@ void processSelectionDraft(int x,int y,int z,const m::SelectionArtRequest& reque
       uncertain=true;uint64_t revision=0;
       const auto outcome=df3d_selection::commitEngravingArtDraft(x,y,z,request.expected_revision(),value,&revision);
       using O=df3d_selection::EngravingArtDraftOutcome;
-      if(outcome==O::Unknown){mutated=true;status=m::ManagementStatus::Pending;return;}
+      if(outcome==O::Unknown){mutated=true;status=m::ManagementStatus::Rejected;return;}
       if(outcome==O::Applied){mutated=true;selectionArtReply=SelectionArtReply{request.receipt(),revision,true,std::nullopt};status=m::ManagementStatus::Ok;}
       return;
     }
@@ -1048,10 +1097,10 @@ void processSelectionDraft(int x,int y,int z,const m::SelectionArtRequest& reque
     if(const auto* n=draft->name_edit())nameEdit=df3d_production::WorkOrderArtNameEdit{uint8_t(n->mode()),n->target(),n->displayed(),n->word(),n->part(),std::string(reinterpret_cast<const char*>(n->query_bytes()->data()),n->query_bytes()->size())};
     uncertain=writing;
     auto page=df3d_selection::engravingArtDraftPage(x,y,z,art.page(),std::move(value),uint8_t(draft->action()),added,relation,draft->delete_index(),UTF2DF(art.query()->str()),art.cursor(),art.expected_list_revision(),draft->columns(),nameQuery?&*nameQuery:nullptr,nameEdit?&*nameEdit:nullptr);
-    if(!page){if(uncertain){mutated=true;status=m::ManagementStatus::Pending;}return;}
+    if(!page){if(uncertain){mutated=true;status=m::ManagementStatus::Rejected;}return;}
     if(writing)mutated=true;
     selectionArtReply=SelectionArtReply{request.receipt(),page->revision,writing,std::move(page->page)};status=m::ManagementStatus::Ok;
-  } catch(...) {selectionArtReply.reset();if(uncertain){mutated=true;status=m::ManagementStatus::Pending;}}
+  } catch(...) {selectionArtReply.reset();status=m::ManagementStatus::Rejected;if(uncertain)mutated=true;}
 }
 
 void processJobDraft(df::job& source,int32_t unitId,int32_t buildingId,int16_t option,uint64_t revision,const m::WorkOrderArtRequest& art,bool writing) {
@@ -2047,10 +2096,16 @@ void publish() {
   if(selectionArtReply){const auto& a=*selectionArtReply;
     auto art=a.page?encodeNativeArt(b,*a.page):flatbuffers::Offset<m::WorkOrderArtState>{};
     selectionArtResult=m::CreateSelectionArtState(b,a.receipt,a.revision,art,a.applied);}
+  // A rejection is an unknown outcome when a failure exit said so, or when a
+  // native handler rejected a mutation after recording a change: those handlers
+  // record one only for an applied or uncertain effect, and most have no other
+  // way to say it. Handlers whose refusal stands despite a change say so.
+  const bool reportsUnknown=status==m::ManagementStatus::Rejected && (outcomeUnknown ||
+      df3d_outcome::rejectedAfterChange(m::mutatingManagementAction(action),mutated,definiteRefusal)==df3d_outcome::Report::Unknown);
   auto s = m::CreateManagementState(b, m::kManagementVersion, ++revision, epoch, client, seq,
                                     action, status, b.CreateString(message), b.CreateVector(ds),
                                     b.CreateVector(is), required, cursor, valid, building, stage,
-                                    maxStage, removing, jobs, terrainConstructed, areaResult, productionResult, workOrderResult, citizenResult, reportResult, agreementResult, tradeResult, 0, 0, 0, 0, selectionResult, creatureResult, constructionResult, terrainResult,creatureHeaderResult,creaturePositionResult,creatureExpelResult,creatureKnowledgeResult,creatureWorkshopResult,creatureLocationResult,creatureAnimalResult,residentsResult,residentsRowsResult,residentsSpecializationResult,residentsActivityResult,jobSettingsResult,jobSettingsEditResult,workDetailSettingsResult,standingOrdersResult,hunterResult,choresResult,kitchenResult,stoneUseResult,stocksResult,0,tasksResult,placesResult,noblesResult,objectsResult,justiceResult,0,selectionArtResult,depotGoodsResult,depotCommitResult,tradeCatalogResult,tradeSessionResult,tradeDraftResult,displayResult,0,creatureListResult,creatureRowsResult,petEditResult,petTrainersResult,petKnowledgeResult);
+                                    maxStage, removing, jobs, terrainConstructed, areaResult, productionResult, workOrderResult, citizenResult, reportResult, agreementResult, tradeResult, 0, 0, 0, 0, selectionResult, creatureResult, constructionResult, terrainResult,creatureHeaderResult,creaturePositionResult,creatureExpelResult,creatureKnowledgeResult,creatureWorkshopResult,creatureLocationResult,creatureAnimalResult,residentsResult,residentsRowsResult,residentsSpecializationResult,residentsActivityResult,jobSettingsResult,jobSettingsEditResult,workDetailSettingsResult,standingOrdersResult,hunterResult,choresResult,kitchenResult,stoneUseResult,stocksResult,0,tasksResult,placesResult,noblesResult,objectsResult,justiceResult,0,selectionArtResult,depotGoodsResult,depotCommitResult,tradeCatalogResult,tradeSessionResult,tradeDraftResult,displayResult,0,creatureListResult,creatureRowsResult,petEditResult,petTrainersResult,petKnowledgeResult,reportsUnknown);
   b.Finish(s);
   auto validationError=m::validateManagementState(
       *flatbuffers::GetRoot<m::ManagementState>(b.GetBufferPointer()));
@@ -2068,24 +2123,21 @@ void publish() {
        pagedReplies.capture({epoch,client,seq},{b.GetBufferPointer(),b.GetBufferPointer()+b.GetSize()},family) && publishReplyPage({epoch,client,seq},0,family))return;
     validationError="response exceeds retained reply budget";
   }
+  // No other family is paged. A reply the mailbox cannot carry is an explicit
+  // error here, not a refused mailbox write the client sees as a timeout.
+  if(!validationError && b.GetSize()>m::kManagementCapacity)
+    validationError="response exceeds mailbox capacity";
   if (auto e = validationError) {
     if (publishingFallback) {
       // The minimal fallback failed validation too: nothing sane to publish.
       Core::getInstance().getConsole().printerr("df3d: management fallback response invalid: {}\n", *e);
       return;
     }
-    // No rejection may follow a completed artwork store. If its minimal reply
-    // is invalid, retain Pending so the sent mutation times out as unknown.
-    if(action==m::ManagementAction::SelectionArtApply && mutated)return;
-    if((action==m::ManagementAction::PetActionApply || action==m::ManagementAction::PetTrainerApply) && mutated)return;
-    // A batch may already have changed jobs. Never turn a malformed receipt
-    // into a definite rejection; retain Pending for unknown-outcome retirement.
-    if(action==m::ManagementAction::DepotGoodsCommit && mutated)return;
-    if((action==m::ManagementAction::DisplayCommit || action==m::ManagementAction::DisplayRemove) && mutated)return;
-    if((action==m::ManagementAction::TradeSessionOpen || (action==m::ManagementAction::TradeSessionExchange || action==m::ManagementAction::TradeSessionGift || action==m::ManagementAction::TradeSessionSeize) || action==m::ManagementAction::TradeSessionDismiss || action==m::ManagementAction::TradeDraftApply) && mutated)return;
-    // A malformed lever receipt after native job creation is uncertain, never
-    // a rejection that could encourage retrying the mutation.
-    if(action==m::ManagementAction::ProductionQueue && production.lever && mutated)return;
+    // The reply cannot be sent as built. If the request may have changed the
+    // game, the minimal reply below is an unknown outcome, never a rejection
+    // that invites repeating the request.
+    const bool unknownFallback=outcomeUnknown || reportsUnknown ||
+        df3d_outcome::failed(outcomeEvidence())==df3d_outcome::Report::Unknown;
     publishingFallback = true;
     const auto placed=construction.placed,skipped=construction.skipped;
     const auto first=construction.first_building;
@@ -2100,7 +2152,7 @@ void publish() {
     const bool choresUnknown=chores && (chores->outcome==m::ChoresOutcome::Applied || chores->outcome==m::ChoresOutcome::Unknown);
     const bool hunterUnknown=hunter && (hunter->outcome==m::HunterAmmunitionOutcome::Applied || hunter->outcome==m::HunterAmmunitionOutcome::Unknown);
     const bool standingUnknown=standingOrders && (standingOrders->outcome==m::StandingOrdersOutcome::Applied || standingOrders->outcome==m::StandingOrdersOutcome::Unknown);
-    const bool citizenUnknown=citizenWriteStarted || citizens.outcomeUnknown;
+    const bool citizenUnknown=(citizenAction(action) && requestWriteStarted) || citizens.outcomeUnknown;
     auto cageWrite=production.cage;
     if(cageWrite && mutated) {
       cageWrite->revision=0;cageWrite->removing=false;cageWrite->cursor=0;cageWrite->nextCursor=0;cageWrite->total=0;cageWrite->rows.clear();
@@ -2121,8 +2173,8 @@ void publish() {
     if(citizenUnknown){citizens.outcomeUnknown=true;mutated=true;}
     if(jobWrite){jobWrite->outcome=m::JobSettingsEditOutcome::Unknown;jobSettingsEdit=jobWrite;}
     construction.placed=placed;construction.skipped=skipped;construction.first_building=first;
-    status = m::ManagementStatus::Rejected;
     message = "Invalid native management response: " + *e;
+    reportFailure(unknownFallback?df3d_outcome::Report::Unknown:df3d_outcome::Report::Rejected);
     publish();
     publishingFallback = false;
     return;
@@ -3773,6 +3825,9 @@ void runRooms(const m::AreaRequest& a) {
     areaPage.roomOutcome=m::AreaRoomOutcome::Unknown;
   }
   status=areaPage.roomOutcome==m::AreaRoomOutcome::Completed?m::ManagementStatus::Ok:m::ManagementStatus::Rejected;
+  // A rejected or stale undo that still removed some rooms describes exactly
+  // that (rooms_removed): its refusal stands. Only Unknown is uncertain.
+  if(areaPage.roomOutcome==m::AreaRoomOutcome::Rejected || areaPage.roomOutcome==m::AreaRoomOutcome::Stale)definiteRefusal=true;
   publish();
 }
 void runPaintCounts(const m::AreaRequest& a) {
@@ -3941,9 +3996,8 @@ BridgeWorkOrderInfo copyNativeWorkOrder(const df3d_production::NativeWorkOrderRo
   return row;
 }
 void run(color_ostream& out) {
-  citizenWriteStarted=false;
   const auto retireUncertainCitizenReply=[] {
-    if(!citizenWriteStarted)return;
+    if(!citizenAction(action) || !requestWriteStarted)return;
     citizens={};citizens.outcomeUnknown=true;mutated=true;
   };
   areaPaintRetired=nullptr;areaPaintCommitted=false;
@@ -4588,8 +4642,14 @@ void run(color_ostream& out) {
       result.outcome=edit?(entered?m::FarmEditOutcome::Unknown:m::FarmEditOutcome::Rejected):m::FarmEditOutcome::None;
     }
     // Publication may replace/reset the result on validation failure. No
-    // references to its storage survive entry, and no failure replays effects.
-    try{publish();}catch(...){if(entered)status=m::ManagementStatus::Pending;}
+    // references to its storage survive entry, and no failure replays effects:
+    // the request stays terminal, never Pending, and an entered edit is
+    // reported unknown if anything can still be published.
+    try{publish();}catch(...) {
+      production={};status=m::ManagementStatus::Rejected;
+      if(entered)reportUnknown();
+      try{publish();}catch(...){}
+    }
     return;
   }
   if(r->production() && r->production()->lever()) {
@@ -4627,9 +4687,12 @@ void run(color_ostream& out) {
       }
       if(intent->operation()<2){publish();return;}
       if(intent->operation()==3 && (result.targetId<0 || result.targetId!=intent->target_id())){publish();return;}
-      // Native helpers return null only before job allocation. An exception
-      // after entry cannot establish non-application and must remain unknown.
-      entered=true;mutated=true;status=m::ManagementStatus::Pending;
+      // Native helpers return null only before job allocation. An exception or
+      // a failed observation after entry cannot establish non-application: the
+      // reply is then Rejected with `mutated` set, which publish() reports as
+      // an unknown outcome. It is never Pending, which would run the pull or
+      // link again.
+      entered=true;mutated=true;status=m::ManagementStatus::Rejected;
       auto* job=intent->operation()==2?df3d_production::pullLeverNative(source):
         df3d_production::linkLeverNative(source,position,result.sourceMechanism,result.targetMechanism);
       if(!job){entered=false;mutated=false;status=m::ManagementStatus::Ok;publish();return;}
@@ -4640,7 +4703,7 @@ void run(color_ostream& out) {
       result.revision=after->revision;result.jobId=job->id;result.outcome=1;
       status=m::ManagementStatus::Ok;publish();return;
     } catch(...) {
-      production={};mutated=entered;status=entered?m::ManagementStatus::Pending:m::ManagementStatus::Rejected;
+      production={};mutated=entered;status=m::ManagementStatus::Rejected;
       publish();return;
     }
   }
@@ -4864,6 +4927,7 @@ void run(color_ostream& out) {
           entered=true;const bool applied=df3d_production::setBuildingItemFlag(df::item::find(target),operation,q->item_value()!=0);
           if(!applied)entered=false;return applied;
         },observe,q->contents_item_id());
+        mutated=result.mutated;
         using O=df3d_production::FarmEditOutcome;
         if(result.outcome==O::Completed) {
           response.outcome=m::FarmEditOutcome::Unknown;
@@ -4877,7 +4941,7 @@ void run(color_ostream& out) {
       }
     }catch(...) {
       response.snapshot.reset();response.edit.reset();status=m::ManagementStatus::Rejected;
-      if(entered || response.outcome==m::FarmEditOutcome::Unknown)response.outcome=m::FarmEditOutcome::Unknown;
+      if(entered || response.outcome==m::FarmEditOutcome::Unknown){response.outcome=m::FarmEditOutcome::Unknown;mutated=true;}
     }
     publish();return;
   }
@@ -5257,6 +5321,12 @@ void run(color_ostream& out) {
     message.clear();status=m::ManagementStatus::Rejected;
     const auto& q=*r->job_settings_edit();
     jobSettingsEdit=JobSettingsEditResult{q.job_id(),q.building_id(),q.unit_id(),m::JobSettingsEditOutcome::Stale};
+    // An applied or uncertain edit changed the job: end the batch and refresh.
+    const auto finish=[&] {
+      if(jobSettingsEdit && (jobSettingsEdit->outcome==m::JobSettingsEditOutcome::Applied ||
+          jobSettingsEdit->outcome==m::JobSettingsEditOutcome::Unknown))mutated=true;
+      publish();
+    };
     try {
       df::job* source=nullptr;
       if(q.unit_id()>=0) {
@@ -5267,7 +5337,7 @@ void run(color_ostream& out) {
         for(auto* job:holder->jobs)if(job && job->id==q.job_id()){source=job;break;}
       }
       if(source) {
-        if(q.art()){processJobDraft(*source,q.unit_id(),q.building_id(),q.option(),q.expected_revision(),*q.art(),true);publish();return;}
+        if(q.art()){processJobDraft(*source,q.unit_id(),q.building_id(),q.option(),q.expected_revision(),*q.art(),true);finish();return;}
         const auto outcome=q.art_page()==-2?
           df3d_production::applyJobSetting(*source,{q.job_id(),q.building_id()},q.expected_revision(),q.option(),q.expected_choices_revision(),q.choice()):
           q.art_page()==-1?df3d_production::beginJobArt(*source,{q.job_id(),q.building_id()},q.expected_revision(),q.option(),q.expected_choices_revision()):
@@ -5285,7 +5355,7 @@ void run(color_ostream& out) {
     }
     // Confirmed/uncertain writes retain an Unknown receipt if publication fails.
     // Ordinary field edits perform no fallible work after their first write.
-    publish();return;
+    finish();return;
   }
   if(r->action()==m::ManagementAction::JobSettingsRead) {
     message.clear();status=m::ManagementStatus::Rejected;
@@ -5558,7 +5628,7 @@ void run(color_ostream& out) {
       const auto list=owned.baseRevision;
       if(r->action()==m::ManagementAction::NoblesCandidates){
         const auto& key=*q.target();df::noblelistst* target=nullptr;
-        for(auto* row:owned.value.noblelist)if(row->enid==key.entity_id() && row->ep->id==key.position_id() &&
+        for(auto* row:owned.value.noblelist)if(row && row->ep && row->enid==key.entity_id() && row->ep->id==key.position_id() &&
             (row->epp?row->epp->id:-1)==key.assignment_id() && owned.slot(row)==key.draft_slot()){
           if(target)throw std::runtime_error("ambiguous nobles draft target");target=row;}
         auto current=df3d_nobles::projectCandidates(owned,target,true);
@@ -6113,7 +6183,7 @@ void run(color_ostream& out) {
             value.revision=*after;workDetailSettings=std::move(value);
             // Every allocation/native call precedes this noexcept definition write.
             // Native settings leaves do not recalculate worker professions/labors.
-            if(toggle)detail->allowed_labors=allowed;
+            if(toggle){detail->allowed_labors=allowed;mutated=true;}
             status=m::ManagementStatus::Ok;
           }
         }
@@ -6630,7 +6700,22 @@ void run(color_ostream& out) {
   const bool synchronousWrite=synchronousAreaWrite(action,r->area()?r->area()->operation():m::AreaOperation::None);
   field(L,"synchronous_write",synchronousWrite);
   field(L,"synchronous_read",synchronousAreaRead(action,r->area()?r->area()->operation():m::AreaOperation::None));
-  field(L, "retire_capacity", citizenAction(action) ? workDetailHolding.size()-workDetailHoldingCount : workOrderHolding.size()-workOrderHoldingCount);
+  // Every helper declares its first direct write to game state. After it, no
+  // failure of this request is reported as a definite rejection.
+  lua_pushcfunction(L,[](lua_State*)->int {requestWriteStarted=true;return 0;});
+  lua_setfield(L,-2,"mark_write");
+  // The helper raised or broke its reply contract: nothing it reported stands.
+  const auto helperFailed=[&] {
+    retireUncertainCitizenReply();
+    // A placement helper or a synchronous area write can fail after native
+    // effects it had no chance to declare.
+    if(action==m::ManagementAction::Place || synchronousWrite)opaqueWork=true;
+    reportFailure(df3d_outcome::failed(outcomeEvidence()));
+    if(action==m::ManagementAction::Place)construction.outcome=m::ConstructionOutcome::Unknown;
+    if(!synchronousWrite)remainingSteps=0; // Read work is unknown; writes have separate accounting.
+    else ++synchronousWritesWithUnknownWork;
+  };
+  if(citizenAction(action))field(L,"retire_capacity",workDetailHolding.size()-workDetailHoldingCount);
   if(areaAction(action)) {
     field(L,"area_retire_capacity",areaHolding.size()-areaHoldingCount);
     lua_pushcfunction(L,areaSnapshot);lua_setfield(L,-2,"area_snapshot");
@@ -6670,13 +6755,11 @@ void run(color_ostream& out) {
     lua_pushcfunction(L,areaOwnerDisplay);lua_setfield(L,-2,"owner_display");
   }
   if(citizenAction(action)) {
-    lua_pushcfunction(L,[](lua_State*)->int {citizenWriteStarted=true;return 0;});
-    lua_setfield(L,-2,"mark_write");
     lua_pushcfunction(L,[](lua_State* state)->int {
       const auto index=int32_t(luaL_checkinteger(state,1));
       if(workDetailHoldingCount>=workDetailHolding.size())return luaL_error(state,"Work-detail retirement storage unavailable");
       bool applied=false;
-      try {applied=df3d_production::nativeWorkDetailDelete(index,workDetailHolding[workDetailHoldingCount],&citizenWriteStarted);}
+      try {applied=df3d_production::nativeWorkDetailDelete(index,workDetailHolding[workDetailHoldingCount],&requestWriteStarted);}
       catch(...) {
         if(workDetailHolding[workDetailHoldingCount]){++workDetailHoldingCount;mutated=true;}
         return luaL_error(state,"Native work-detail deletion outcome uncertain");
@@ -6687,14 +6770,14 @@ void run(color_ostream& out) {
     });lua_setfield(L,-2,"work_detail_delete");
     lua_pushcfunction(L,[](lua_State* state)->int {
       bool applied=false;
-      try {applied=df3d_production::nativeWorkDetailEdit(int32_t(luaL_checkinteger(state,1)),int32_t(luaL_checkinteger(state,2)),lua_toboolean(state,3),&citizenWriteStarted);}
+      try {applied=df3d_production::nativeWorkDetailEdit(int32_t(luaL_checkinteger(state,1)),int32_t(luaL_checkinteger(state,2)),lua_toboolean(state,3),&requestWriteStarted);}
       catch(...) {return luaL_error(state,"Native work-detail edit outcome uncertain");}
       if(!applied)return luaL_error(state,"Native work-detail edit unavailable");
       return 0;
     });lua_setfield(L,-2,"work_detail_edit");
     lua_pushcfunction(L,[](lua_State* state)->int {
       bool applied=false;
-      try {applied=df3d_production::nativeWorkDetailMembership(int32_t(luaL_checkinteger(state,1)),int32_t(luaL_checkinteger(state,2)),lua_toboolean(state,3),&citizenWriteStarted);}
+      try {applied=df3d_production::nativeWorkDetailMembership(int32_t(luaL_checkinteger(state,1)),int32_t(luaL_checkinteger(state,2)),lua_toboolean(state,3),&requestWriteStarted);}
       catch(...) {return luaL_error(state,"Native work-detail membership outcome uncertain");}
       if(!applied)return luaL_error(state,"Native work-detail membership unavailable");
       return 0;
@@ -7309,30 +7392,22 @@ void run(color_ostream& out) {
     lua_newtable(L);if(p->units()){int i=1;for(const auto* u:*p->units()){lua_newtable(L);field(L,"unit_id",u->unit_id());field(L,"category",int(u->category()));lua_rawseti(L,-2,i++);}}lua_setfield(L,-2,"units");
     lua_setfield(L,-2,"report");}
   if (!Lua::SafeCall(out, L, 1, 1) || !lua_istable(L, -1)) {
-    status = m::ManagementStatus::Rejected;
     message = "Native management helper failed; no success reported";
-    retireUncertainCitizenReply();
-    // A helper can fail after native effects; conservatively refresh the world.
-    if(action==m::ManagementAction::Place || synchronousWrite)mutated=true;
-    if(action==m::ManagementAction::Place)construction.outcome=m::ConstructionOutcome::Unknown;
-    if(!synchronousWrite)remainingSteps=0; // Read work is unknown; writes have separate accounting.
-    else ++synchronousWritesWithUnknownWork;
+    helperFailed();
     lua_settop(L, top);
     publish();
     return;
   }
   if(const auto error=managementResultError(L,action,r->area()?r->area()->operation():m::AreaOperation::None,
       std::min(remainingSteps,uint32_t(1536))); !error.empty()) {
-    status=m::ManagementStatus::Rejected;
     message="Management helper contract failure: "+error;
-    retireUncertainCitizenReply();
-    if(action==m::ManagementAction::Place || synchronousWrite)mutated=true;
-    if(action==m::ManagementAction::Place)construction.outcome=m::ConstructionOutcome::Unknown;
-    if(!synchronousWrite)remainingSteps=0;
-    else ++synchronousWritesWithUnknownWork;
+    helperFailed();
     lua_settop(L,top);publish();return;
   }
   bool ok = boolean(L, "ok");
+  // What the helper itself reported, before the reply is decoded and bounded.
+  const bool helperOk=ok;
+  const bool helperUncertain=synchronousWrite && boolean(L,"work_unknown");
   bool productionPending = boolean(L,"pending");
   const auto requestMask=df3d_builder::requestMask(builderTable,
       [&](auto owner){return helpers.sameOwner(action,owner);});
@@ -7349,22 +7424,6 @@ void run(color_ostream& out) {
         // Opaque work may have effects even when the reply cannot confirm them.
         mutated=true;
       }
-    }
-  }
-  if(action>=m::ManagementAction::WorkOrderList && action<=m::ManagementAction::WorkOrderCatalog) {
-    if(ok && !productionPending) {
-      lua_getfield(L,-1,"retired");
-      if(lua_istable(L,-1))for(size_t i=1;i<=lua_rawlen(L,-1);++i) {
-        lua_rawgeti(L,-1,i);
-        void* native=Lua::GetDFObject<df::manager_order>(L,-1);
-        if(!native)native=Lua::GetDFObject<df::manager_order_condition_item>(L,-1);
-        if(!native)native=Lua::GetDFObject<df::manager_order_condition_order>(L,-1);
-        if(native && workOrderHoldingCount<workOrderHolding.size())workOrderHolding[workOrderHoldingCount++]=native;
-        else out.printerr("df3d: retired work-order element {} was not retained: {}\n",i,
-            native ? "holding array full" : "unrecognized native object");
-        lua_pop(L,1);
-      }
-      lua_pop(L,1);
     }
   }
   if(citizenAction(action)) {
@@ -7406,8 +7465,7 @@ void run(color_ostream& out) {
         r->width(),r->height(),r->depth(),mutated,
         [&](int x,int y,int z){areaHints.push_back({x,y,z});});
   }
-  if(ok && (action==m::ManagementAction::TradeUpdate || action==m::ManagementAction::TradeBring))mutated=true;
-  if(ok && action>=m::ManagementAction::WorkOrderCreate && action<=m::ManagementAction::WorkOrderCondition)mutated=true;
+  if(ok && (action==m::ManagementAction::TradeUpdate || action==m::ManagementAction::TradeBring || action==m::ManagementAction::DismissAlert))mutated=true;
   if(ok && (action==m::ManagementAction::WorkDetailMembership || action==m::ManagementAction::WorkDetailMode || (action>=m::ManagementAction::WorkDetailCreate && action<=m::ManagementAction::CitizenWorkScope)))mutated=true;
   message = text(L, "message");
   valid = boolean(L, "placement_valid");
@@ -7873,7 +7931,16 @@ void run(color_ostream& out) {
     if(invalid){ok=false;productionPending=false;message="Invalid native construction response: field or page exceeds contract";catalog.clear();construction.filters.clear();construction.materials.clear();construction.pressure_creatures.clear();construction.has_track=false;construction.track_path.clear();}
   }
   lua_settop(L, top);
-  if(!ok)retireUncertainCitizenReply();
+  if(!ok) {
+    retireUncertainCitizenReply();
+    // A reply the helper called a success and decoding then refused is a
+    // failure after its writes. The helper's own refusal is definite unless it
+    // had declared a write or reported work of unknown effect; a change it
+    // describes (a partial placement, a rolled-back creation) stands.
+    reportFailure(helperOk?df3d_outcome::failed(outcomeEvidence()):
+        df3d_outcome::refused(outcomeEvidence(),helperUncertain || citizens.outcomeUnknown ||
+            construction.outcome==m::ConstructionOutcome::Unknown));
+  }
   status = !ok ? m::ManagementStatus::Rejected
                : (productionPending
                       ? m::ManagementStatus::Pending
@@ -8078,6 +8145,31 @@ bool printTrackMaterialCandidates(color_ostream& out,const std::array<int32_t,6>
   if(ok)out.print("{}\n",lua_tostring(L,-1));
   lua_settop(L,top);return ok;
 }
+// run() behind a barrier: a C++ exception that escapes a handler's own guards
+// becomes a failed request instead of unwinding through DF's update. The
+// request is terminal either way; mutation_outcome.h decides whether it may
+// have written.
+void failEscaped(color_ostream& out,const char* what) {
+  out.printerr("df3d: management action {} failed with an escaped exception: {}\n",int(action),what);
+  const auto report=df3d_outcome::threw(outcomeEvidence(),m::mutatingManagementAction(action));
+  try {
+    clearResult();message="Native management helper failed; no success reported";reportFailure(report);publish();
+  } catch(...) {
+    // Nothing can be published: the request stays terminal and its client
+    // reports it lost when a later reply arrives, or times it out.
+    status=m::ManagementStatus::Rejected;reply.reset();
+  }
+}
+void runGuarded(color_ostream& out) {
+  auto* L=Core::getInstance().getLuaState();const int top=lua_gettop(L);
+  try {run(out);return;}
+  catch(const std::exception& e){lua_settop(L,top);failEscaped(out,e.what());}
+  catch(...){lua_settop(L,top);failEscaped(out,"unknown");}
+}
+void failRequest(color_ostream& out) {
+  if(!region || status!=m::ManagementStatus::Pending)return;
+  failEscaped(out,"outside dispatch");
+}
 void stop() {
   tradeCatalogOwner.reset();tradeCatalogClient=0;
   tileSelectionOwner.reset();tileSelectionReply.reset();
@@ -8097,7 +8189,7 @@ void stop() {
   }
   reply.reset();
   pagedReplies.clear();
-  parkedRequest.clear();captureSweep=0;
+  parkedRequest.clear();captureSweep=0;stalledClient=0;resetOutcome();
   epoch = revision = client = seq = 0;
   request.clear();
   clearResult();
@@ -8149,6 +8241,8 @@ void rejectRequest(color_ostream& out, bool& warned, const std::string& reason) 
   ++rejectedRequests;
   if(!warned){warned=true;out.printerr("df3d: management request rejected: {} (reported once per map load)\n",reason);}
   clearResult();
+  // Never dispatched: a definite rejection whatever an earlier request left.
+  resetOutcome();definiteRefusal=true;
   status=m::ManagementStatus::Rejected;
   message=reason;
   publish();
@@ -8170,9 +8264,19 @@ void update(color_ostream& out, uint64_t worldEpoch, bool saving) {
     helpers.reset();builderActive=0;builderStart=0;builderSteps=builderLastUs=0;
     actionTimings={};builderTiming={};constructionCacheEntries=constructionCacheIds=0;
     warnedMalformedRequest=warnedMailboxUnavailable=false;
-    areaHints.clear();terrainHint=false;mutated=false;
-    if(reply && status==m::ManagementStatus::Pending){status=m::ManagementStatus::Rejected;message="World changed before operation completed";publish();}
+    // A pending request cut short by the world change is unknown if it had
+    // already changed the old world. The old world needs no refresh.
+    const auto interruption=df3d_outcome::interrupted(outcomeEvidence());
+    areaHints.clear();terrainHint=false;
+    if(reply && status==m::ManagementStatus::Pending) {
+      message="World changed before operation completed";reportFailure(interruption);
+      if(outcomeUnknown && action==m::ManagementAction::Place)construction.outcome=m::ConstructionOutcome::Unknown;
+      publish();
+    }
+    mutated=false;resetOutcome();
     reply.reset();
+    // Nothing in the new world references what the old one detached.
+    forgetRetired();
     epoch = worldEpoch;pagedReplies.world(epoch);
     client = seq = 0;
     request.clear();
@@ -8223,14 +8327,22 @@ void update(color_ostream& out, uint64_t worldEpoch, bool saving) {
       }
       auto nextReply=openMailbox(r->client_id());
       // Never run a request whose reply could not be queued for its client.
-      if(nextReply && df3d_builder::mustPark(sh::replyQueueHasRoom(nextReply->region()),
-          !parkedRequest.empty() && std::chrono::steady_clock::now()-parkedSince>=kParkedRequestLimit)) {
-        if(parkedRequest.empty()){parkedRequest.assign(bytes,bytes+n);parkedSince=std::chrono::steady_clock::now();}
-        served=false;return true;
-      }
-      if(nextReply && !parkedRequest.empty() && !sh::replyQueueHasRoom(nextReply->region())) {
-        // Waited out: drop it unrun. Later replies tell its client it was lost.
-        parkedRequest.clear();++parkedDropped;return false;
+      if(nextReply) {
+        const bool stalled=stalledClient && stalledClient==r->client_id();
+        switch(df3d_builder::admit(sh::replyQueueHasRoom(nextReply->region()),
+            !parkedRequest.empty() && std::chrono::steady_clock::now()-parkedSince>=kParkedRequestLimit,stalled)) {
+          case df3d_builder::Admission::Park:
+            if(parkedRequest.empty()){parkedRequest.assign(bytes,bytes+n);parkedSince=std::chrono::steady_clock::now();}
+            served=false;return true;
+          case df3d_builder::Admission::Drop:
+            // Waited out, or its mailbox already made a request wait out and has
+            // not drained since: drop it unrun. Later replies tell its client it
+            // was lost. The batch goes on to the next client's request.
+            parkedRequest.clear();++parkedDropped;stalledClient=r->client_id();return false;
+          case df3d_builder::Admission::Run:
+            if(stalled)stalledClient=0;
+            break;
+        }
       }
       parkedRequest.clear();
       if(!nextReply || !nextReply->accept(r->seq())) {
@@ -8246,6 +8358,8 @@ void update(color_ostream& out, uint64_t worldEpoch, bool saving) {
       requestStarted = std::chrono::steady_clock::now();
       action = r->action();
       clearResult();
+      // Until a handler runs, any rejection below is definite.
+      resetOutcome();definiteRefusal=true;
       request.assign(bytes, bytes + n);
       cursor = r->cursor();
       if (!m::managementRequestAdmitted(action,r->world_epoch(),epoch,saving)) {
@@ -8268,29 +8382,34 @@ void update(color_ostream& out, uint64_t worldEpoch, bool saving) {
         }
         return false;
       }
+      definiteRefusal=false;
       status = m::ManagementStatus::Pending;
     }
     if (status == m::ManagementStatus::Pending) {
       // A broken continuation must not starve every other client. A timeout is
-      // an unconfirmed outcome, never evidence to replay a possible mutation.
-      if (std::chrono::steady_clock::now() - requestStarted >= std::chrono::seconds(10)) {
-        status = m::ManagementStatus::Rejected;
-        if(construction.placed)mutated=true;
-        message = "Operation did not confirm in time; refresh game state before another change";
+      // an unconfirmed outcome, never evidence to replay a possible mutation:
+      // a request that already changed the game ends as an unknown outcome.
+      const auto interrupt=[&](const char* reason) {
+        message=reason;
+        reportFailure(df3d_outcome::interrupted(outcomeEvidence()));
+        if(outcomeUnknown && action==m::ManagementAction::Place)construction.outcome=m::ConstructionOutcome::Unknown;
         publish();
+      };
+      if (std::chrono::steady_clock::now() - requestStarted >= std::chrono::seconds(10)) {
+        interrupt("Operation did not confirm in time; refresh game state before another change");
         request.clear();
         return false;
       }
       if (saving || !epoch) {
-        status = m::ManagementStatus::Rejected;
-        if(construction.placed)mutated=true;
-        message = "Fortress unavailable";
-        publish();
+        interrupt("Fortress unavailable");
         return false;
       }
       const auto timingAction=static_cast<size_t>(action);
       const auto started=std::chrono::steady_clock::now();
-      run(out);
+      runGuarded(out);
+      // A request left pending is run again; what it has changed so far still
+      // counts when it is later cut short.
+      if(status==m::ManagementStatus::Pending && mutated)changedEarlier=true;
       const auto elapsed=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count());
       if(timingAction<actionTimings.size()) {
         auto& t=actionTimings[timingAction];++t.count;t.last=elapsed;t.max=std::max(t.max,elapsed);

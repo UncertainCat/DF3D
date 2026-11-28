@@ -45,7 +45,7 @@ func _links_valid() -> bool:
 func _page() -> void:
 	if service==null:phase=Phase.Unavailable;changed.emit();return
 	var key: String=KEYS[_kind-1]
-	var intent:={"action":C.ManagementAction.JusticeIntelligenceGraphRead,"tab":5,"offset":_pending[key].size(),"limit":32,"expected_list_revision":revision,"graph_kind":_kind}
+	var intent:=_intent(_kind,_pending[key].size())
 	var owner:=generation
 	ticket=service.submit("justice",intent,func(received,result,_sent):
 		if owner!=generation or received!=ticket:return
@@ -72,6 +72,13 @@ func _page() -> void:
 		if not _links_valid():_fail(result);return
 		graph=_pending;_pending={};phase=Phase.Ready;changed.emit())
 	if ticket==0:phase=Phase.Unavailable
-	# The first page fixes the revision and every kind's count, so each kind's remaining pages travel together.
-	if ticket!=0 and revision!=0 and service.has_method("read_ahead_pages"):service.read_ahead_pages("justice",intent,_counts[_kind-1],32)
+	# The first page fixes the revision and every kind's count, so the remaining pages of this kind and
+	# of every later kind (an empty kind still reads its first page) travel together; each is taken over
+	# in turn when this sequence asks for it.
+	if ticket!=0 and revision!=0 and service.has_method("read_ahead_pages"):
+		service.read_ahead_pages("justice",intent,_counts[_kind-1],32)
+		for kind in range(_kind+1,5):
+			var first:=_intent(kind,0);service.read_ahead("justice",[first]);service.read_ahead_pages("justice",first,_counts[kind-1],32)
 	changed.emit()
+func _intent(kind: int,offset: int) -> Dictionary:
+	return {"action":C.ManagementAction.JusticeIntelligenceGraphRead,"tab":5,"offset":offset,"limit":32,"expected_list_revision":revision,"graph_kind":kind}

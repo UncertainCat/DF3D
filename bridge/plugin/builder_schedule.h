@@ -49,10 +49,15 @@ constexpr bool continueBatch(unsigned servedCount,unsigned maximum,bool served,b
                              bool mutated,uint32_t remainingSteps,bool withinTime) {
     return servedCount<maximum && served && !pending && !mutated && remainingSteps!=0 && withinTime;
 }
-// A request is held unrun, keeping its place, while its client's reply queue
-// lacks room for a maximal reply. It stops waiting when room appears, or when
-// it has waited out its limit (the caller then drops it unrun).
-constexpr bool mustPark(bool room,bool waitedOut) {
-    return !room && !waitedOut;
+// What happens to the request at the head of the queue, given whether its
+// client's reply queue has room for a maximal reply. A request is never run
+// without that room. It is held unrun, keeping its place, until room appears,
+// and dropped unrun once it has waited out its limit. A mailbox that let a
+// request wait out its limit is stalled: until it shows room again its later
+// requests are dropped at once instead of each holding every other client for
+// another full wait.
+enum class Admission { Run, Park, Drop };
+constexpr Admission admit(bool room,bool waitedOut,bool stalledMailbox) {
+    return room ? Admission::Run : (waitedOut || stalledMailbox) ? Admission::Drop : Admission::Park;
 }
 } // namespace df3d_builder

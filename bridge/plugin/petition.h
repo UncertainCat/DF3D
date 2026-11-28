@@ -11,9 +11,5 @@ struct PetitionInfo {
  std::string reason;
  df3d_management::AgreementInfo agreement;
 };
-const PetitionInfo& observePetition(uint64_t epoch,bool valid,bool busy);
-bool actPetition(uint8_t action,uint64_t epoch,int32_t id,uint64_t receipt,std::string& error);
-int petitionResult(std::string& message);
-void resetPetition();
 flatbuffers::Offset<df3d::mirror::PetitionReviewState> serializePetition(flatbuffers::FlatBufferBuilder& b,const PetitionInfo& info);
 }

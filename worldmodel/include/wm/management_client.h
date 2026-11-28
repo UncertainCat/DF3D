@@ -1315,8 +1315,13 @@ struct ManagementState {
   ConstructionState construction;
   std::optional<WorldHover> worldHover;
   // Client-side only: the producer answered a later request without answering
-  // this one. Its outcome is unknown and must not be replayed.
+  // this one, or its reply could not be reassembled. Its outcome is unknown and
+  // must not be replayed. `message` carries the reason.
   bool replyLost = false;
+  // Producer-reported: the request may have changed the game before it failed.
+  // Always with status Rejected; `message` carries the producer's reason. It was
+  // not run again and must not be replayed.
+  bool outcomeUnknown = false;
 };
 // Independent per-connection replies; reconnect first refreshes a read-only catalog.
 // No request is replayed after process/world change. One pending request per

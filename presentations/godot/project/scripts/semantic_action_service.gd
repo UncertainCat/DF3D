@@ -37,6 +37,9 @@ var _claim_delay := 0.0
 var _continuation_ticket := 0
 var _continuation_domain := ""
 var _continuation_used := false
+# The ticket the latest submit() returned. Panels call read_ahead() right after
+# their own submit(), so this is the owner of the predictions it makes.
+var _last_submitted := 0
 
 func configure(source, bootstrap := false) -> void:
 	_bootstrap = bootstrap; _needs_claim = bootstrap; _claim_delay = 0.0
@@ -46,26 +49,67 @@ func configure(source, bootstrap := false) -> void:
 	world.reconnect_management()
 
 func submit(domain: String, request: Dictionary, observer: Callable) -> int:
+	_last_submitted = 0
 	if _invalidating or _transport_lost: return 0
 	for candidate in _requests:
+		if not _adoptable(candidate, domain, request): continue
+		# The predicted read is already queued, sent or answered: this
+		# submission takes it over instead of asking DF again. Its owner can no
+		# longer withdraw it, and the rest of that owner's predictions now
+		# follow this ticket, which the reader holds from here on.
 		var ahead: Dictionary = _requests[candidate]
-		if ahead.get("ahead", false) and not ahead.unknown and ahead.domain == domain and ahead.request == request:
-			# A prediction made before a change to DF was submitted may be
-			# answered from the state before that change. Never hand it to a
-			# reader that asked afterwards; that reader gets its own request.
-			if _barrier_after(candidate): break
-			# The predicted read is already queued, sent or answered: this
-			# submission takes it over instead of asking DF again.
-			ahead.ahead = false; ahead.observer = observer
-			if _held.has(candidate):
-				_held.erase(candidate); _ready.append(candidate)
-			return candidate
+		var owner: int = ahead.get("owner", 0)
+		ahead.ahead = false; ahead.observer = observer; ahead.erase("owner")
+		if owner != 0:
+			for other in _requests:
+				if _requests[other].get("owner", 0) == owner: _requests[other].owner = candidate
+		if _held.has(candidate):
+			_held.erase(candidate); _ready.append(candidate)
+		_last_submitted = candidate
+		return candidate
+	_drop_stale(domain, request)
 	var ticket := _next_ticket
 	_next_ticket += 1
 	_requests[ticket] = {"domain": domain, "request": request.duplicate(true),
 		"observer": observer, "detached": false, "sequence": 0, "elapsed": 0.0, "unknown": false}
 	_queue.append(ticket)
+	_last_submitted = ticket
 	return ticket
+
+# Whether submit(domain, request) may take over predicted `ticket`. A
+# prediction made before a change to DF was submitted may be answered from the
+# state before that change: never hand it to a reader that asked afterwards.
+func _adoptable(ticket: int, domain: String, request: Dictionary) -> bool:
+	var item: Dictionary = _requests[ticket]
+	return item.get("ahead", false) and not item.unknown and not item.get("stale", false) and item.domain == domain and item.request == request and not _barrier_after(ticket)
+
+# A submission that matches no prediction but differs from some only in its
+# paging position (a list continued from the real cursor of a page the bridge
+# cut short on its byte budget, or a list restarted) shows that those
+# fixed-step predictions are wrong. Unsent ones are withdrawn so DF never
+# serves them; sent ones are discarded on receipt and no longer count against
+# the read-ahead budget.
+func _drop_stale(domain: String, request: Dictionary) -> void:
+	for ticket in _requests.keys():
+		var item: Dictionary = _requests[ticket]
+		if not item.get("ahead", false) or item.domain != domain or _paging_differences(item.request, request) != 1: continue
+		if _queue.has(ticket):
+			_queue.erase(ticket); _requests.erase(ticket)
+		else: item["stale"] = true
+
+# The number of integer `offset`/`cursor` fields, at any depth, in which two
+# requests of the same shape differ; any other difference counts as two.
+func _paging_differences(a: Dictionary, b: Dictionary) -> int:
+	if a.size() != b.size(): return 2
+	var count := 0
+	for key in a:
+		if not b.has(key) or typeof(a[key]) != typeof(b[key]): return 2
+		if typeof(a[key]) == TYPE_DICTIONARY: count += _paging_differences(a[key], b[key])
+		elif a[key] != b[key]:
+			if typeof(a[key]) != TYPE_INT or key not in ["offset", "cursor"]: return 2
+			count += 1
+		if count > 1: return 2
+	return count
 
 # Predicts the reads that will follow the request just submitted, typically
 # the remaining pages of a list whose total is now known. They travel in the
@@ -74,23 +118,34 @@ func submit(domain: String, request: Dictionary, observer: Callable) -> int:
 # one per page. Predictions are reads only and purely an optimization: a reply
 # nobody asks for by the end of the poll that received it is discarded, and a
 # wrong prediction just leaves the caller's own request to run as usual.
+#
+# Predictions belong to the ticket the latest submit() returned (the caller's
+# own request), are withdrawn while unsent when that ticket is detached, and
+# pass to whichever ticket adopts one of them.
 func read_ahead(domain: String, requests: Array) -> void:
 	if _invalidating or _transport_lost or _window <= 1: return
+	var owner := _last_submitted
 	var outstanding := 0
 	for ticket in _requests:
-		if _requests[ticket].get("ahead", false): outstanding += 1
+		if _requests[ticket].get("ahead", false) and not _requests[ticket].get("stale", false): outstanding += 1
 	for request in requests:
 		if outstanding >= _window - 1: return
 		var action = request.get("action", -1) if typeof(request) == TYPE_DICTIONARY else -1
 		if typeof(action) != TYPE_INT or _solitary(action) or Contract.domain_of(action) != domain: return
+		# Already covered only by a prediction the owner's reader can still
+		# adopt: one that is not answered (and discarded) before the owner's own
+		# request is even sent. An identical request that is not a prediction
+		# answers its own ticket or nobody, never a later submit(), so it does
+		# not cover anything; predicting it again costs one read in a window the
+		# reader would otherwise wait a round trip for.
 		var known := false
 		for ticket in _requests:
-			if _requests[ticket].domain == domain and _requests[ticket].request == request: known = true; break
+			if _adoptable(ticket, domain, request) and (_queue.has(ticket) or not _queue.has(owner)): known = true; break
 		if known: continue
 		var ticket := _next_ticket
 		_next_ticket += 1
 		_requests[ticket] = {"domain": domain, "request": request.duplicate(true), "observer": Callable(),
-			"detached": false, "sequence": 0, "elapsed": 0.0, "unknown": false, "ahead": true}
+			"detached": false, "sequence": 0, "elapsed": 0.0, "unknown": false, "ahead": true, "owner": owner}
 		_queue.append(ticket)
 		outstanding += 1
 
@@ -107,6 +162,12 @@ func read_ahead_pages(domain: String, intent: Dictionary, total: int, step: int,
 	read_ahead(domain, rest)
 
 func detach(ticket: int) -> void:
+	# Nobody will ask for this owner's predictions: withdraw those DF has not
+	# been sent. Sent ones stay in the window and are discarded on receipt.
+	if ticket > 0:
+		for other in _queue.duplicate():
+			if _requests[other].get("ahead", false) and _requests[other].get("owner", 0) == ticket:
+				_queue.erase(other); _requests.erase(other)
 	if _requests.has(ticket):
 		_requests[ticket].observer = Callable()
 		_requests[ticket].detached = true
@@ -345,13 +406,16 @@ func _receive(state: Dictionary, epoch: int) -> bool:
 	if state.get("lost", false):
 		# The producer answered a later request instead. Never a definite rejection.
 		if not item.unknown and not item.get("ahead", false):
-			_publish(ticket, {"status": Status.Rejected, "outcome": "unknown", "message": "The result is unknown; it will not be retried automatically"})
+			var lost := {"status": Status.Rejected, "outcome": "unknown", "message": "The result is unknown; it will not be retried automatically"}
+			# The transport's own account of the loss, for diagnosis.
+			if typeof(state.get("message")) == TYPE_STRING and not str(state.message).is_empty(): lost["reason"] = state.message
+			_publish(ticket, lost)
 		_requests.erase(ticket)
 		return true
 	if item.get("ahead", false):
 		# Nobody has asked for this predicted read yet; an observer running
 		# later in this same poll still may.
-		if item.unknown or int(state.get("status", Status.Rejected)) != Status.Ok: _requests.erase(ticket)
+		if item.unknown or item.get("stale", false) or int(state.get("status", Status.Rejected)) != Status.Ok or state.get("outcome_unknown", false): _requests.erase(ticket)
 		else:
 			item.reply = state; _held.append(ticket)
 		return true
@@ -368,7 +432,9 @@ func _settle_ready() -> void:
 		_settle(ticket, state)
 
 func _settle(ticket: int, state: Dictionary) -> void:
-	if (int(state.get("area",{}).get("location_entry_outcome",0)) == Contract.LocationEntryOutcome.Unknown
+	# The bridge itself may report that a change could not be confirmed.
+	if (state.get("outcome_unknown", false)
+		or int(state.get("area",{}).get("location_entry_outcome",0)) == Contract.LocationEntryOutcome.Unknown
 		or int(state.get("area",{}).get("location_edit_outcome",0)) == Contract.LocationEditOutcome.Unknown
 		or int(state.get("production",{}).get("farm_edit_outcome",0)) == Contract.FarmEditOutcome.Unknown
 		or int(state.get("production",{}).get("cage",{}).get("outcome",0)) == Contract.FarmEditOutcome.Unknown

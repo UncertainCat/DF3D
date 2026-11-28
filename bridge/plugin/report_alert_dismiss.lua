@@ -18,7 +18,7 @@ local function capture()
  revision=revision+1;retained={receipt=revision,ids=ids}
  return {ok=true,receipt=revision,count=#ids}
 end
-local function dismiss(receipt)
+local function dismiss(receipt,mark_write)
  if math.type(receipt)~='integer' or receipt<=0 or not retained or receipt~=retained.receipt then
   return fail('Alert dismissal receipt expired')
  end
@@ -28,6 +28,7 @@ local function dismiss(receipt)
  retained=nil
  if #source~=#ids then return fail('Alert references changed')end
  for i,id in ipairs(ids)do if source[i-1]~=id then return fail('Alert references changed')end end
+ mark_write()
  source:resize(0)
  return {ok=true,count=#ids}
 end

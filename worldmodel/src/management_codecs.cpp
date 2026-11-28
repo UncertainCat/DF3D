@@ -9,6 +9,7 @@ ManagementState decodeState(const m::ManagementState* s) {
   next.requestSeq = s->request_seq();
   next.action = ManagementAction(s->action());
   next.status = ManagementStatus(s->status());
+  next.outcomeUnknown = s->outcome_unknown();
 
   if (s->message())
     next.message = s->message()->str();

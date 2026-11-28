@@ -112,6 +112,12 @@ inline std::optional<std::vector<std::string>> healthPageProbe(df::unit* source,
     std::memcpy(context.prefix.data()+0x1c7c,&page,sizeof(page));
     InventoryDescriptionContext unit(*source);
     unit.unit()->status=source->status;unit.unit()->status2=source->status2;
+    // Like the Personality, Quote and Skills pages, the native builder gets an
+    // owned soul, never the live one: a write through it must not reach the
+    // creature. The copied list of the unit's other souls is dropped with it.
+    std::optional<df::unit_soul> soul;
+    unit.unit()->status.souls.clear();
+    if(source->status.current_soul){soul.emplace(*source->status.current_soul);unit.unit()->status.current_soul=&*soul;}
     unit.unit()->counters=source->counters;unit.unit()->counters2=source->counters2;
     struct OwnedHealth final:df::unit_health_info {OwnedHealth():df::unit_health_info(){}} health;
     if(source->health){static_cast<df::unit_health_info&>(health)=*source->health;unit.unit()->health=&health;}

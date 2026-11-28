@@ -151,6 +151,9 @@ Dictionary Df3dWorld::managementState(const wm::ManagementState& s, bool include
     Dictionary result;
     result["transport_alive"]=true;
     if (s.replyLost) result["lost"]=true;
+    // The producer could not confirm a change it may have applied: the same
+    // unknown outcome the domain codecs report, for every domain.
+    if (s.outcomeUnknown) { result["outcome_unknown"]=true; result["outcome"]="unknown"; }
     result["revision"]=int64_t(s.revision);result["world_epoch"]=int64_t(s.worldEpoch);
     result["request_seq"]=int64_t(s.requestSeq);result["action"]=int(s.action);result["status"]=int(s.status);
     result["message"]=String::utf8(s.message.c_str());result["error"]=String::utf8(managementClient_->lastError().c_str());

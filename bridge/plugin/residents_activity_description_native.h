@@ -1,6 +1,7 @@
 #pragma once
 #include "residents_activity_native.h"
 #include "knowledge_detail_native.h"
+#include "creature_squad_native.h"
 #include "df/activity_event.h"
 #include "df/markup_text_boxst.h"
 #include "df/markup_text_wordst.h"
@@ -55,7 +56,13 @@ inline df::activity_event* activityDescriptionEvent(df::unit* unit) {
     // Same native readers and precedence as1426ba6..1426be3/14277b5.
     auto* source=reinterpret_cast<Event>(base+0x13d0800)(unit);
     if(!source){
-        if(reinterpret_cast<void*(*)(df::unit*)>(base+0x13cc1d0)(unit))return nullptr;
+        // The squad-order resolver follows schedule edges unchecked: validate
+        // them as the creature sheet does and refuse when they do not hold. A
+        // unit in no squad has no order to resolve.
+        const auto inputs=df3d_creature::squadOrderInputs(base,unit);
+        if(inputs==df3d_creature::SquadOrderInputs::Invalid)return nullptr;
+        if(inputs==df3d_creature::SquadOrderInputs::Valid &&
+           reinterpret_cast<void*(*)(df::unit*)>(base+0x13cc1d0)(unit))return nullptr;
         source=reinterpret_cast<Event>(base+0x13d0950)(unit);
     }
     return source;

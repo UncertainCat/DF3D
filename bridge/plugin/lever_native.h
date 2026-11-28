@@ -1,5 +1,6 @@
 #pragma once
 #include "farm_native.h"
+#include "item_flag_mask.h"
 #include "df/building_trapst.h"
 #include "df/item.h"
 #include "df/item_trappartsst.h"
@@ -55,7 +56,7 @@ inline std::optional<std::array<int32_t,2>> leverInitialMechanisms(df::building*
     std::array<int32_t,2> result{{-1,-1}};size_t count=0;
     for(auto* item:items) {
         if(!item || !reinterpret_cast<Check>(base+0xc93380)(item) ||
-           (item->flags.whole & UINT64_C(0x800e90cb2)))continue;
+           itemFlagsMatch(item->flags.whole,item->flags2.whole,UINT64_C(0x800e90cb2)))continue;
         int16_t x=-30000,y=-30000,z=-30000;
         reinterpret_cast<Position>(base+0xc8baa0)(item,&x,&y,&z);
         if(!walk(&world,x,y,z))continue;
@@ -147,7 +148,7 @@ inline df::job* linkLeverNative(df::building* source,df::coord pos,int32_t sourc
     auto* base=reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
     using Check=bool (*)(df::item*);
     for(auto* item:{first,second})if(!item || item->getType()!=df::item_type::TRAPPARTS || !reinterpret_cast<Check>(base+0xc93380)(item) ||
-        (item->flags.whole&UINT64_C(0x800e90cb2)))return nullptr;
+        itemFlagsMatch(item->flags.whole,item->flags2.whole,UINT64_C(0x800e90cb2)))return nullptr;
     using Create=df::job* (*)();
     using Reference=void (*)(df::job*,int32_t,int32_t);
     using Item=bool (*)(df::job*,df::item*,int32_t,int32_t,int32_t);

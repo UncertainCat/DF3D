@@ -130,7 +130,29 @@ func test_justice_unknown() -> void:
 	check(world.calls.size()==1,"Uncertain conviction was replayed")
 	service.free()
 
+func test_bridge_unknown() -> void:
+	# The serial transport: the bridge's own uncertainty flag and a lost reply's reason.
+	for split in [false,true]:
+		var world=HeaderWorld.new() if split else FakeWorld.new();var service:=Service.new();service.configure(world)
+		var observations: Array=[];var action:=Contract.ManagementAction.Place
+		var ticket:=service.submit("construction",{"action":action},func(received,result,_request):
+			observations.append(result)
+			check(service.submit_continuation(received,"construction",{"action":action},Callable())==0,"Unconfirmed change authorized a continuation"))
+		var queued:=service.submit("construction",{"action":action},Callable())
+		service.poll()
+		world.state={"world_epoch":5,"revision":2,"request_seq":1,"status":Contract.ManagementStatus.Rejected,"action":action,"outcome_unknown":true,"message":"fixture bridge reason"}
+		for i in 3:service.poll()
+		check(observations.size()==1 and observations[0].get("outcome")=="unknown" and observations[0].get("message")=="fixture bridge reason","Bridge uncertainty was not delivered once")
+		check(service.last_detached_mutation("construction").get("ticket")==ticket,"Bridge uncertainty is missing from recovery outcomes")
+		check(world.calls.size()==2 and world.calls[1].request.action==action and service._active==queued,"Unconfirmed change was replayed or blocked the queue")
+		world.state={"world_epoch":5,"revision":0,"request_seq":2,"status":Contract.ManagementStatus.Rejected,"action":action,"lost":true,"message":"fixture transport reason"}
+		service.poll()
+		var lost: Dictionary=service.result(queued)
+		check(lost.get("outcome")=="unknown" and lost.get("reason")=="fixture transport reason" and lost.get("message")=="The result is unknown; it will not be retried automatically","Lost reply reason was not passed through")
+		service.free()
+
 func run():
+	test_bridge_unknown()
 	test_trade_open_retirement()
 	test_justice_unknown()
 	test_nobles_unknown()

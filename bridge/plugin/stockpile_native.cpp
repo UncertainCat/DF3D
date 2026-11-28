@@ -196,7 +196,7 @@ bool nativeStockpileRepaintCleanup(df::building_stockpilest& pile) {
     }
     // This clamp is inline in DF354a29..354acf, not a standalone entry point.
     // Count and assignment eligibility above come from DF's native predicate.
-    const auto limit=static_cast<int16_t>(*count);
+    const auto limit=int16_t((std::min)(*count,int32_t(INT16_MAX)));
     storage.max_barrels=(std::min)(storage.max_barrels,limit);
     storage.max_bins=(std::min)(storage.max_bins,limit);
     storage.max_wheelbarrows=(std::min)(storage.max_wheelbarrows,limit);

@@ -57,14 +57,19 @@
 
 namespace df3d_area {
 namespace {
+// std::lower_bound's probe sequence by id; a null entry on the path or result refuses.
+df::abstract_building* siteBuilding(const df::world_site& site,int32_t id) {
+  const auto& list=site.buildings;size_t first=0,count=list.size();
+  while(count){const size_t half=count/2;const auto* probe=list[first+half];if(!probe)return nullptr;
+    if(probe->id<id){first+=half+1;count-=half+1;}else count=half;}
+  auto* found=first<list.size()?list[first]:nullptr;
+  return found && found->id==id?found:nullptr;
+}
 df::abstract_building* location(int32_t siteId,int32_t id) {
   if(siteId<0 || id<0 || !df::global::plotinfo || !DFHack::Maps::IsValid() ||
       siteId!=df::global::plotinfo->site_id)return nullptr;
   auto* site=df::world_site::find(siteId);if(!site)return nullptr;
-  auto it=std::lower_bound(site->buildings.begin(),site->buildings.end(),id,
-      [](const df::abstract_building* p,int32_t key){return p->id<key;});
-  if(it==site->buildings.end() || (*it)->id!=id)return nullptr;
-  auto* value=*it;
+  auto* value=siteBuilding(*site,id);if(!value)return nullptr;
   if(value->flags.is_set(df::abstract_building_flags::DOES_NOT_EXIST) ||
       value->flags.is_set(df::abstract_building_flags::WG_RUINED) ||
       value->flags.is_set(df::abstract_building_flags::PWG_RUINED))return nullptr;

@@ -432,6 +432,7 @@ return function(request)
   local ref=df.general_ref_building_holderst:new();ref.building_id=b.id
   job.general_refs:insert('#',ref)
   job.flags['repeat']=p.repeat_job==1
+  request.mark_write()
   b.jobs:insert('#',job)
   if not J.linkIntoWorld(job,true) then
    b.jobs:erase(#b.jobs-1);job.general_refs:resize(0);ref:delete();delete_template(job)
@@ -445,11 +446,15 @@ return function(request)
   if not job or J.getHolder(job)~=b or not editable(job,rs) then return fail('Job is not an editable production job in this building') end
   if p.expected_previous_job_id~=nil and p.expected_previous_job_id>=0 then
    if not request.workshop_move_up(b.id,job.id,p.expected_previous_job_id) then return fail('') end
+   request.mark_write()
   elseif p.priority~=nil and p.priority>=0 then
    if not request.workshop_priority(b.id,job.id,p.expected_priority==1,p.priority==1) then return fail('') end
+   request.mark_write()
   elseif p.cancel then
+   request.mark_write()
    if not J.removeJob(job) then return fail('Native job cancellation rejected') end
   else
+   if p.repeat_job~=-1 or p.suspend~=-1 then request.mark_write() end
    if p.repeat_job~=-1 then job.flags['repeat']=p.repeat_job==1 end
    if p.suspend~=-1 then
     job.flags.suspend=p.suspend==1

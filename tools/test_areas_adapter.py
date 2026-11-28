@@ -36,8 +36,11 @@ def main():
     function request(action,extra)
      local a={kind=0,id=5,barrels=-1,bins=-1,wheelbarrows=-1,changed_categories=0,categories=0,active=-1,owner_id=-2,links_only=-1,cursor=0,query=''}
      for k,v in pairs(extra or {})do a[k]=v end
-     return {action=action,area=a}
+     return {action=action,area=a,mark_write=record_mark}
     end
+    -- Records the dispatcher's write declaration; on_mark observes state at that moment.
+    marks=0
+    function record_mark()marks=marks+1;if on_mark then on_mark() end end
     """)
     # Native closure stand-ins exercise Lua dispatch/accounting, not native
     # snapshot or paint effects. Native callback/live coverage remains separate.
@@ -2917,6 +2920,69 @@ def main():
     assert lua.globals().df.building.find(expected_id) is not None
     assert lua.globals().remove_calls == before_removes
     lua.execute("fail_owner=false")
+    # Write declarations: reads and refusals stay definite; an applied change is
+    # declared before any later step that can fail.
+    def declared(req):
+        before = lua.eval("marks")
+        result = settings_adapter(req)
+        return result, lua.eval("marks") - before
+    def edit_request(action, **values):
+        return lua.globals().request(action, lua.table_from(values))
+    def area_revision(area_id, kind=0):
+        return settings_adapter(edit_request(9, id=area_id, kind=kind))["areas"][1]["revision"]
+    lua.globals().noop_area_creation = True
+    result, count = declared(create_request())
+    assert result["ok"] and result["building_id"] == -1 and count == 0  # Nothing was created.
+    lua.globals().noop_area_creation = False
+    lua.execute("refuse_area_creation=true")
+    result, count = declared(create_request())
+    assert not result["ok"] and count == 0
+    lua.execute("refuse_area_creation=false;on_mark=function()next_id_at_mark=next_area_id end")
+    expected_id = lua.globals().next_area_id
+    result, count = declared(create_request())
+    assert result["ok"] and count == 1 and lua.eval("next_id_at_mark") == expected_id + 1  # After native creation.
+    lua.execute("on_mark=nil")
+    target = result["areas"][1]["id"]
+    result, count = declared(edit_request(9, id=target))
+    assert result["ok"] and count == 0
+    result, count = declared(edit_request(11, id=target, operation=4, name="stale", expected_revision=1))
+    assert not result["ok"] and result["message"] == "Area changed; inspect again" and count == 0
+    lua.execute(f"on_mark=function()name_at_mark=created_areas[{target}].name end")
+    result, count = declared(edit_request(11, id=target, operation=4, name="Declared", expected_revision=area_revision(target)))
+    assert result["ok"] and count == 1 and lua.eval("name_at_mark") == "" and lua.eval(f"created_areas[{target}].name") == "Declared"
+    lua.execute("on_mark=nil")
+    result, count = declared(edit_request(11, id=target, operation=13, inorganic=0, expected_revision=area_revision(target)))
+    assert result["ok"] and count == 1
+    paint = dict(id=target, operation=5, paint_mode=1, spans=lua.table_from([lua.table_from({"x": 10, "y": 11, "length": 1})]))
+    prior_refusal = lua.globals().force_paint_refusal
+    lua.execute("force_paint_refusal=true")
+    result, count = declared(edit_request(11, expected_revision=area_revision(target), **paint))
+    assert not result["ok"] and result["message"] == "site refused" and count == 0
+    lua.execute(f"force_paint_refusal=false;on_mark=function()local big={{}};for i=1,1025 do big[i]={{id=i}} end;created_areas[{target}].links.give_to_pile=big end")
+    result, count = declared(edit_request(11, expected_revision=area_revision(target), **paint))
+    assert not result["ok"] and count == 1 and result["message"].endswith("; native edit may have completed; inspect before retrying")
+    lua.execute(f"on_mark=nil;created_areas[{target}].links.give_to_pile={{}}")
+    lua.globals().force_paint_refusal = prior_refusal
+    pond = settings_adapter(create_request(kind=1, zone_type=2))["areas"][1]["id"]
+    lua.execute(f"on_mark=function()kept_at_mark=created_areas[{pond}].zone_settings.pond.flag.keep_filled end")
+    result, count = declared(edit_request(11, id=pond, kind=1, operation=9, expected_revision=area_revision(pond, 1),
+                                          zone_settings=lua.table_from({"pond_mode": 2})))
+    assert result["ok"] and count == 1 and lua.eval("kept_at_mark") is False and lua.eval(f"created_areas[{pond}].zone_settings.pond.flag.keep_filled")
+    lua.execute("on_mark=nil")
+    result, count = declared(edit_request(11, id=pond, kind=1, active=0, expected_revision=area_revision(pond, 1)))
+    assert result["ok"] and count == 1 and not result["areas"][1]["active"]
+    def removal(area_id, kind, revision):
+        req = edit_request(12, id=area_id, kind=kind, expected_revision=revision);req["step_budget"] = 0
+        return declared(req)
+    result, count = removal(target, 0, 1)
+    assert not result["ok"] and count == 0
+    lua.execute("remove_mode='reject'")
+    result, count = removal(target, 0, area_revision(target))
+    assert not result["ok"] and result["work_unknown"] and count == 0  # Native refusal reported without a declaration.
+    lua.execute("remove_mode=nil")
+    for area_id, kind in ((target, 0), (pond, 1)):
+        result, count = removal(area_id, kind, area_revision(area_id, kind))
+        assert result["ok"] and count == 1
     def create_paint(spans, **extra):
         data = {"operation": 5, "id": -1, "paint_mode": 1, "paint_z": 1,
                 "spans": lua.table_from([lua.table_from(span) for span in spans]), **extra}

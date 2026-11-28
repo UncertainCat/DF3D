@@ -374,10 +374,15 @@ def extended_work_details(lua):
     refused(edit(edit=3), 'Reset to default applies to built-in work details')
     for builtin in (False, True):
         lua.globals().wd[0]['flags']['no_modify'] = builtin
-        for name in ('x' * 40, '\u2500' * 40, '\U0001f642', ''):
+        for name in ('x' * 40, '\u2500' * 40, ''):
             ok(edit(edit=1, name=name))
             stored = lua.eval('function()return {string.byte(wd[0].name,1,-1)}end')()
-            assert values(stored) == list(name.encode('cp437', errors='replace'))
+            assert values(stored) == list(name.encode('cp437'))
+        # Unrepresentable characters are refused before the write marker, as area rename does.
+        ok(edit(edit=1, name='Kept'))
+        for name in ('\U0001f642', 'Kept\U0001f642'):
+            refused(edit(edit=1, name=name), 'Name contains characters DF cannot store')
+            assert not lua.globals().write_started and lua.globals().wd[0]['name'] == 'Kept'
         ok(edit(edit=1));assert lua.globals().wd[0]['name'] == ''
         refused(edit(edit=1, name='x' * 41), 'Work-detail names are limited to 40 characters')
         assert lua.globals().wd[0]['name'] == ''
@@ -613,7 +618,7 @@ def write_boundary():
     assert not reply['ok'] and not lua.globals().write_started
     reply = call(66, detail_index=0, expected_revision=revision+1, edit=1, name='Stale')
     assert not reply['ok'] and not lua.globals().write_started
-    lua.execute("dfhack.df2utf=function(s)if s=='AfterWrite' then error('receipt fault')end;return s end")
+    lua.execute("dfhack.df2utf=function(s)if s=='AfterWrite' and write_started then error('receipt fault')end;return s end")
     from lupa import LuaError
     try:
         call(66, detail_index=0, expected_revision=revision, edit=1, name='AfterWrite')

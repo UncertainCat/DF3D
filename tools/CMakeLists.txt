@@ -35,6 +35,8 @@ add_executable(bridge_policy_tests
   test_room_publication.cpp
   test_room_undo.cpp
   test_bridge_scheduling.cpp
+  test_mutation_outcome.cpp
+  test_item_flag_mask.cpp
   test_client_mailbox.cpp
   test_fortress_population.cpp
   test_interruption_policy.cpp
@@ -42,7 +44,6 @@ add_executable(bridge_policy_tests
   test_layout_causal_probe.cpp
   test_notification_groups.cpp
   test_pending_work.cpp
-  test_petition_policy.cpp
   test_report_journal.cpp
   test_session_load_policy.cpp
   smoke/attack_assembler_test.cpp

@@ -423,7 +423,7 @@ void navigateReturn(df::viewscreen* current) {
 }
 }
 bool start(color_ostream& out) {
-  resetInterruption();resetPetition();fortressEpoch=0;interruption={};petition={};notificationGroups={};alertButtonReports={};
+  resetInterruption();fortressEpoch=0;interruption={};petition={};notificationGroups={};alertButtonReports={};
   if (region) return true;
   const size_t size = sh::regionSize(m::kSessionCapacity, m::kSessionCommandCapacity);
   mapping = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, static_cast<DWORD>(size), m::kSessionRegionName);
@@ -463,7 +463,7 @@ bool start(color_ostream& out) {
   publish(); return true;
 }
 void stop() {
-  resetInterruption();resetPetition();fortressEpoch=0;interruption={};petition={};notificationGroups={};alertButtonReports={};
+  resetInterruption();fortressEpoch=0;interruption={};petition={};notificationGroups={};alertButtonReports={};
   canSave = canSaveReturn = false;
   if (region) { sh::atomicStoreRelease(&m::sessionOwner(region)->pid, 0); phase = m::SessionPhase::Unavailable; message = "DF session bridge stopped"; publish(); reply.reset(); UnmapViewOfFile(region); }
   if (mapping) CloseHandle(mapping);

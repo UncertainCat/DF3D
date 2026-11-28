@@ -1946,6 +1946,8 @@ TEST_CASE("Production large replies finish the original action without replaying
       if(offset && mode==3) {
         p.publish(revision++,owner.id,transport,7,mm::ManagementAction::ProductionInspect,mm::ManagementStatus::Rejected);
         REQUIRE(c->poll());CHECK(c->state().requestSeq==logical);CHECK(c->state().status==wm::ManagementStatus::Rejected);
+        // The mutation ran before its first page was published: never a definite rejection.
+        CHECK(c->state().replyLost);CHECK(c->state().message=="Reply capture unavailable");
         CHECK(c->state().production.createdJob==-1);CHECK(shm::popCommand(p.region,p.bytes.data(),p.bytes.size())==0);break;
       }
       if(offset && mode==6) {
@@ -1968,6 +1970,7 @@ TEST_CASE("Production large replies finish the original action without replaying
       offset+=count;
       if(failure) {
         REQUIRE(c->poll());CHECK(c->state().status==wm::ManagementStatus::Rejected);CHECK(c->state().requestSeq==logical);
+        CHECK(c->state().replyLost);CHECK_FALSE(c->state().message.empty());
         CHECK(c->state().action==request.action);CHECK(c->state().production.recipes.empty());
         CHECK(shm::popCommand(p.region,p.bytes.data(),p.bytes.size())==0);break;
       }
@@ -2336,6 +2339,88 @@ TEST_CASE("concurrent transfers share one allowance of requested pages") {
   }
   CHECK(more==5); // 18 missing, but 7 are awaited by the first: 12 in all.
   CHECK(c->inFlight()==2);CHECK_FALSE(c->completed());
+}
+TEST_CASE("a reassembled reply that fails validation is unknown with its reason and does not wedge the queue") {
+  ManagementPublisher p;p.publish(1);auto c=openClient(p);const auto owner=claim(p,*c);
+  c->setPipelined(true);
+  wm::ManagementRequest queue;queue.action=wm::ManagementAction::ProductionQueue;
+  queue.production.buildingId=72;queue.production.recipe="synthetic:0";
+  wm::ManagementRequest read;read.action=wm::ManagementAction::Preview;read.definition="Chair";
+  const auto paged=c->send(queue);REQUIRE(paged);REQUIRE(p.pop()->production());
+  const auto plain=c->send(read);REQUIRE(plain>paged);p.pop();
+  // A complete buffer that verifies as a FlatBuffer but carries revision 0,
+  // which the state validator refuses first.
+  flatbuffers::FlatBufferBuilder full;
+  std::vector<flatbuffers::Offset<mm::ProductionRecipe>> rows;
+  for(int index=0;index<128;++index) {
+    const auto info=mm::CreateProductionAvailability(full,false,full.CreateString(std::string(4096,'x')));
+    rows.push_back(mm::CreateProductionRecipe(full,full.CreateString("synthetic:"+std::to_string(index)),
+        full.CreateString("Synthetic task"),full.CreateVector(std::vector<flatbuffers::Offset<mm::ProductionRequirement>>{}),info));
+  }
+  auto recipes=full.CreateVector(rows);
+  mm::ProductionStateBuilder domain(full);domain.add_selected_building(72);domain.add_created_job(505);domain.add_recipes(recipes);
+  const auto data=domain.Finish();
+  mm::ManagementStateBuilder state(full);state.add_client_id(owner.id);state.add_request_seq(paged);
+  state.add_world_epoch(7);state.add_action(mm::ManagementAction::ProductionQueue);
+  state.add_status(mm::ManagementStatus::Ok);state.add_production(data);full.Finish(state.Finish());
+  REQUIRE(full.GetSize()>mm::kManagementCapacity);
+  REQUIRE(mm::validateManagementState(*flatbuffers::GetRoot<mm::ManagementState>(full.GetBufferPointer())).has_value());
+  auto reply=shm::ClientMailbox::open(p.name,1,owner.id,mm::kManagementVersion,mm::kManagementCapacity,shm::replyRingCapacity(mm::kManagementCapacity));REQUIRE(reply);
+  const auto page=[&](uint64_t revision,uint64_t transport,uint32_t offset) {
+    flatbuffers::FlatBufferBuilder b;
+    const auto count=std::min(df3d::stocks_pages::pageBytes,uint32_t(full.GetSize()-offset));
+    const auto part=mm::CreateProductionReplyPage(b,paged,uint32_t(full.GetSize()),offset,b.CreateVector(full.GetBufferPointer()+offset,count));
+    mm::ManagementStateBuilder envelope(b);envelope.add_revision(revision);envelope.add_client_id(owner.id);envelope.add_request_seq(transport);
+    envelope.add_world_epoch(7);envelope.add_action(offset?mm::ManagementAction::ProductionInspect:mm::ManagementAction::ProductionQueue);
+    envelope.add_status(mm::ManagementStatus::Pending);envelope.add_production_page(part);b.Finish(envelope.Finish());
+    REQUIRE_FALSE(mm::validateManagementState(*flatbuffers::GetRoot<mm::ManagementState>(b.GetBufferPointer())).has_value());
+    REQUIRE(shm::publishReply(reply->region(),b.GetBufferPointer(),b.GetSize(),revision,true));
+  };
+  page(10,paged,0);publishReply(p,11,owner.id,plain);
+  c->poll();CHECK_FALSE(c->completed());
+  uint64_t revision=12;
+  for(uint32_t offset=df3d::stocks_pages::pageBytes;offset<full.GetSize();offset+=df3d::stocks_pages::pageBytes) {
+    const auto* next=p.pop();REQUIRE(next->production_reply());page(revision++,next->seq(),offset);
+  }
+  REQUIRE(c->poll());
+  // The job may have been queued: unknown, with the reason, and no producer
+  // revision claimed for a reply that never validated.
+  REQUIRE(c->completed());CHECK(c->completed()->requestSeq==paged);CHECK(c->completed()->replyLost);
+  CHECK(c->completed()->status==wm::ManagementStatus::Rejected);CHECK(c->completed()->action==wm::ManagementAction::ProductionQueue);
+  CHECK(c->completed()->message=="Mismatched complete reply");CHECK(c->completed()->revision==0);
+  CHECK(c->completed()->production.createdJob==-1);
+  c->takeCompleted();
+  // The reply behind it is delivered; nothing more is asked for the failed transfer.
+  REQUIRE(c->completed());CHECK(c->completed()->requestSeq==plain);CHECK_FALSE(c->completed()->replyLost);c->takeCompleted();
+  CHECK_FALSE(c->completed());CHECK(c->inFlight()==0);
+  CHECK(shm::popCommand(p.region,p.bytes.data(),p.bytes.size())==0);
+}
+TEST_CASE("a producer-reported unknown outcome is decoded and only valid on a rejection") {
+  for(const auto status:{mm::ManagementStatus::Idle,mm::ManagementStatus::Pending,mm::ManagementStatus::Ok,mm::ManagementStatus::Rejected}) {
+    flatbuffers::FlatBufferBuilder b;const auto text=b.CreateString("Native management helper failed; no success reported");
+    mm::ManagementStateBuilder state(b);state.add_revision(3);state.add_world_epoch(7);state.add_client_id(1);state.add_request_seq(2);
+    state.add_action(mm::ManagementAction::ProductionQueue);state.add_status(status);state.add_message(text);state.add_outcome_unknown(true);
+    b.Finish(state.Finish());
+    CHECK(mm::validateManagementState(*flatbuffers::GetRoot<mm::ManagementState>(b.GetBufferPointer())).has_value()==(status!=mm::ManagementStatus::Rejected));
+  }
+  ManagementPublisher p;p.publish(1);auto c=openClient(p);const auto owner=claim(p,*c);
+  c->setPipelined(true);
+  wm::ManagementRequest queue;queue.action=wm::ManagementAction::ProductionQueue;
+  queue.production.buildingId=72;queue.production.recipe="synthetic:0";
+  const auto seq=c->send(queue);REQUIRE(seq);p.pop();
+  flatbuffers::FlatBufferBuilder b;const auto text=b.CreateString("Native management helper failed; no success reported");
+  mm::ManagementStateBuilder state(b);state.add_revision(10);state.add_world_epoch(7);state.add_client_id(owner.id);state.add_request_seq(seq);
+  state.add_action(mm::ManagementAction::ProductionQueue);state.add_status(mm::ManagementStatus::Rejected);state.add_message(text);state.add_outcome_unknown(true);
+  b.Finish(state.Finish());REQUIRE(p.write(b.GetBufferPointer(),b.GetSize()));
+  REQUIRE(c->poll());REQUIRE(c->completed());
+  CHECK(c->completed()->requestSeq==seq);CHECK(c->completed()->status==wm::ManagementStatus::Rejected);
+  CHECK(c->completed()->outcomeUnknown);CHECK_FALSE(c->completed()->replyLost);CHECK(c->completed()->revision==10);
+  CHECK(c->completed()->message=="Native management helper failed; no success reported");
+  CHECK(c->state().outcomeUnknown);
+  c->takeCompleted();CHECK(c->inFlight()==0);
+  // A plain rejection stays definite.
+  const auto next=c->send(queue);REQUIRE(next);p.pop();publishReply(p,11,owner.id,next,mm::ManagementAction::ProductionQueue,mm::ManagementStatus::Rejected);
+  REQUIRE(c->poll());REQUIRE(c->completed());CHECK_FALSE(c->completed()->outcomeUnknown);CHECK_FALSE(c->completed()->replyLost);
 }
 
 #endif

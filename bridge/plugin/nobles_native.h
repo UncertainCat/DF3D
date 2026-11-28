@@ -323,6 +323,7 @@ inline std::optional<AccountingHelp> accountingHelp(uint8_t* base) {
     constexpr size_t titles[]={0x163ce28,0x163ce18,0x163ccd8,0x163ccc8,0x163ccb0};
     constexpr size_t examples[]={0x163cd98,0x163cd60,0x163cd28,0x163ccf0,0x163cbf8};
     constexpr size_t levels[]={0,0x163cbb8,0x163cba0,0x163cc88,0x163cc70};
+    if(out.level>=int32_t(sizeof(levels)/sizeof(*levels)))return std::nullopt;
     out.title=literal(titles[out.setting]);out.examples=literal(0x163cc98);out.examples+=literal(examples[out.setting]);
     out.attained=literal(out.level==0?0x163cc30:0x163cbc8);
     if(out.level>0)out.attained+=literal(levels[out.level]);out.attained+=literal(0x15e85b4);

@@ -289,7 +289,8 @@ return function(request)
    if d.flags.no_modify then return fail('Use Reset to default for built-in work details') end
    if (request.retire_capacity or 0)==0 then return fail('Deleted-detail capacity reached; restart DF') end
   elseif action==66 and p.edit==1 then
-   local name=dfhack.utf2df(p.name or '')
+   local requested=p.name or '';local name=dfhack.utf2df(requested)
+   if dfhack.df2utf(name)~=requested then return fail('Name contains characters DF cannot store') end
    if #name>40 then return fail('Work-detail names are limited to 40 characters') end
    request.mark_write()
    d.name=name

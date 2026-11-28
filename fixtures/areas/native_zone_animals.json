@@ -1,4 +1,5 @@
 {
+  "provenance_note": "This capture was produced by the native probe lane (runner tools/smoke/stockpile_storage_native.ps1 with the tools/smoke/*-native.lua oracle scripts and manual *_live.gd tests). The lane was removed from the repository after commit 63c10cc8 and remains readable at that commit; paths in this file that no longer exist refer to it. The build/... run directories are ignored local output and were not retained. This file is the durable record.",
   "supported_df": "53.16 Steam Windows x64",
   "exe_sha256": "205770918fd54c96cbbcf89223ebd449e2e113c7c873ed81177c4511a3450db7",
   "pe_timestamp": "0x6a70a6d9",
@@ -12768,7 +12769,7 @@
     ],
     "ui_gps_bytes_unchanged": true,
     "limitations": [
-      "Original run covers cage semantic reader; later viewer integration is recorded in animal_container_pixels and ENGINEERING.md.",
+      "Original run covers cage semantic reader; later viewer integration is recorded in animal_container_pixels.",
       "Native cache keys are diagnostic oracle input only.",
       "Controlled empty, stale and multiple-reference ordering is covered by animal_container_reference_order."
     ]

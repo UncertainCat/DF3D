@@ -1,5 +1,6 @@
 {
   "provenance": {
+    "provenance_note": "This capture was produced by the native probe lane (runner tools/smoke/stockpile_storage_native.ps1 with the tools/smoke/*-native.lua oracle scripts and manual *_live.gd tests). The lane was removed from the repository after commit 63c10cc8 and remains readable at that commit; paths in this file that no longer exist refer to it. The build/... run directories are ignored local output and were not retained. This file is the durable record.",
     "source": "build/stockpile-storage-native-input-20261106-052947",
     "scope": "Actual visible row controls, happiness0..6 and natural Miner assignment. Header/filter capture unresolved; specialized-on shortcut, other assignment roles and keyboard effects not accepted. No game artwork retained.",
     "save_preservation": "Owned source unchanged; DF1648 closed unsaved"

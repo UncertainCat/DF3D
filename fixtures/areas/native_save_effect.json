@@ -1,4 +1,5 @@
 {
+  "provenance_note": "The manual live tests named in this file that no longer exist (native_options_quit_live.gd, native_options_return_live.gd, session_destination_guards_live.gd, session_producer_loss_live.gd) were removed from the repository after commit 63c10cc8 and remain readable at that commit. The build/... run directories are ignored local output and were not retained. This file is the durable record.",
   "source": "build/native-save-effects-20260930-081415",
   "sha256": {
     "before-save.json": "9807e4ad44fd5612039114855af5d5c195eef824a11e730a2e5ae35d0e4a967f",

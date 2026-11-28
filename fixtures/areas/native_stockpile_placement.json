@@ -1,4 +1,5 @@
 {
+  "provenance_note": "This capture was produced by the native probe lane (runner tools/smoke/stockpile_storage_native.ps1 with the tools/smoke/*-native.lua oracle scripts and manual *_live.gd tests). The lane was removed from the repository after commit 63c10cc8 and remains readable at that commit; paths in this file that no longer exist refer to it. The build/... run directories are ignored local output and were not retained. This file is the durable record.",
   "game": "DF53.16 Steam24557528",
   "scope": "Native UI oracles in paused disposable sessions, plus separately scoped DF3D semantic and viewport acceptance. Terrain/occupancy changes are deliberate fixture setup. Native creation and growth cases use fresh owned processes.",
   "runner": "tools/smoke/stockpile_storage_native.ps1 -PaintGestures -GestureCase eligibility; creation: -GestureCase eligibility-create -EligibilityCase <case>",

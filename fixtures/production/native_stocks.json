@@ -1,4 +1,5 @@
 {
+  "provenance_note": "This capture was produced by the native probe lane (runner tools/smoke/stockpile_storage_native.ps1 with the tools/smoke/*-native.lua oracle scripts and manual *_live.gd tests). The lane was removed from the repository after commit 63c10cc8 and remains readable at that commit; paths in this file that no longer exist refer to it. The build/... run directories are ignored local output and were not retained. This file is the durable record.",
   "capture": "build/stockpile-storage-native-input-20261108-215344",
   "scope": "Native initial Stocks layout and current Ammunition grouping, discovery only. UI storage is not a runtime provider.",
   "source_preserved": "Owned source unchanged",

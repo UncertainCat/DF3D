@@ -1,5 +1,6 @@
 {
   "provenance": {
+    "provenance_note": "This capture was produced by the native probe lane (runner tools/smoke/stockpile_storage_native.ps1 with the tools/smoke/*-native.lua oracle scripts and manual *_live.gd tests). The lane was removed from the repository after commit 63c10cc8 and remains readable at that commit; paths in this file that no longer exist refer to it. The build/... run directories are ignored local output and were not retained. This file is the durable record.",
     "capture": "build/location-details-capture-20260929-155506",
     "sha256": "f53873fd113c575ecf7f5a45c1cde17130f9d43672d3c8658f9aefbb598e328d",
     "method": "Protected owned paused clone. Native Details rendering after controlled contents scalar changes. Fields restored; source/clone save manifests unchanged.",

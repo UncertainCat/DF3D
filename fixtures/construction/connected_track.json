@@ -1,4 +1,5 @@
 {
+  "provenance_note": "The manual live tests named in this file that no longer exist (connected_track_preview_live.gd) were removed from the repository after commit 63c10cc8 and remain readable at that commit. The build/... run directories are ignored local output and were not retained. This file is the durable record.",
   "native_version": "DF53.16 build24557528",
   "source": "build/connected-track-native-20260930-160912",
   "status": "partial_native_evidence",

@@ -1,4 +1,5 @@
 {
+  "provenance_note": "This capture was produced by the native probe lane (runner tools/smoke/stockpile_storage_native.ps1 with the tools/smoke/*-native.lua oracle scripts and manual *_live.gd tests). The lane was removed from the repository after commit 63c10cc8 and remains readable at that commit; paths in this file that no longer exist refer to it. The build/... run directories are ignored local output and were not retained. This file is the durable record.",
   "source": "DF53.16 protected native zone UI; shared storage capture harness -ZoneRename",
   "run": "build/stockpile-storage-native-zone-rename-20261025-192837",
   "scope": "Bedroom selected from existing source zone. Native inline editing, immediate writes, Enter, repeated quill, append/Backspace,20-byte cap, punctuation/high bytes and right-click closure. Explicitly reopen/reselect after right-click, enter another character and Escape: name persists, zone UI closes. Input is simulated native byte keys, not Windows clipboard/IME. All observations paused at frame0; original name restored, owned DF89116 closed unsaved, source manifest unchanged.",

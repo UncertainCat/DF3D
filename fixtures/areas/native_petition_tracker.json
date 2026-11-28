@@ -1,5 +1,6 @@
 {
   "provenance": {
+    "provenance_note": "This capture was produced by the native probe lane (runner tools/smoke/stockpile_storage_native.ps1 with the tools/smoke/*-native.lua oracle scripts and manual *_live.gd tests). The lane was removed from the repository after commit 63c10cc8 and remains readable at that commit; paths in this file that no longer exist refer to it. The build/... run directories are ignored local output and were not retained. This file is the durable record.",
     "capture": "build/stockpile-storage-native-location-recognition-petitiontracker-20261027-105453",
     "result_sha256": "0ce893daf2c37ed4c4fde8b21b19a26718e963f504951605508fea56f85fb59a",
     "df_build": "53.16 Steam build 24557528",
@@ -28,7 +29,7 @@
   "gaps": [
     "Tracker scrolling, sizing and global visibility arbitration",
     "Map selection outside the panel and other input devices",
-    "Viewer HUD and global visibility integration; reader producer restart verified separately in ENGINEERING.md"
+    "Viewer HUD and global visibility integration; reader producer restart was verified separately and is not recorded in this fixture"
   ],
   "native_audit": {
     "renderer": "3d6950",

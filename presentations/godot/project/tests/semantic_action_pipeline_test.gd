@@ -208,6 +208,45 @@ func test_skipped_request_is_unknown() -> void:
 	check(service._active == 0 and service._flight.is_empty() and world.flight == 0, "a skipped request releases its place in flight")
 	service.free()
 
+# As the extension reports an idle window: with no retained reply waiting, the
+# header still carries the identity and status of the last reply released,
+# until the next request is sent. `slow` holds a served reply back for one
+# update, as a multi-page reply still in transfer does.
+class LingeringHeaderWorld:
+	extends PipelinedWorld
+	var last := {}
+	var slow := {}
+	var held: Array = []
+	func management_request(domain, request):
+		var sent = super.management_request(domain, request)
+		if sent != 0: last = {}
+		return sent
+	func management_payload(reply_epoch, reply_revision, reply_sequence):
+		var reply: Dictionary = super.management_payload(reply_epoch, reply_revision, reply_sequence)
+		if not reply.is_empty(): last = {"transport_alive":true,"world_epoch":reply.world_epoch,"revision":reply.revision,"request_seq":reply.request_seq,"status":reply.status}
+		return reply
+	func poll_management_header():
+		if replies.is_empty() and not last.is_empty(): return last.duplicate()
+		return super.poll_management_header()
+	func update() -> void:
+		replies.append_array(held); held.clear()
+		super.update()
+		for reply in replies.filter(func(candidate): return slow.has(candidate.request_seq) and not candidate.get("lost", false)):
+			slow.erase(reply.request_seq); replies.erase(reply); held.append(reply)
+
+func test_lost_reply_does_not_condemn_the_next_request() -> void:
+	var world := LingeringHeaderWorld.new(); var service := Service.new(); service.configure(world)
+	var results := {}
+	for name in ["a","b"]: service.submit("construction", read(name), func(_t, result, sent): results[sent.name] = result)
+	# DF never answers a; b is answered, but its reply is still arriving when
+	# the service learns that a was lost.
+	world.silent[1] = true; world.slow[2] = true
+	settle(service, world, func(): return results.size() == 2)
+	check(results.has("a") and results.a.get("outcome","") == "unknown", "the unanswered request is unknown")
+	check(results.has("b") and results.b.status == S.Ok and results.b.get("outcome","") != "unknown", "a healthy request behind a lost reply was reported %s" % [results.get("b",{})])
+	check(service._flight.is_empty() and world.flight == 0 and world.abandoned.is_empty(), "the request behind a lost reply was abandoned")
+	service.free()
+
 func test_timeouts_cover_every_sent_request() -> void:
 	var world := PipelinedWorld.new(); world.per_update = 0
 	var service := Service.new(); service.configure(world); service.timeout_seconds = 1.0
@@ -430,6 +469,7 @@ func run() -> void:
 	test_bootstrap_claim_precedes_reads()
 	test_follow_ups_leave_in_the_same_poll()
 	test_skipped_request_is_unknown()
+	test_lost_reply_does_not_condemn_the_next_request()
 	test_timeouts_cover_every_sent_request()
 	test_world_change_invalidates_the_window()
 	print("SEMANTIC_ACTION_PIPELINE_TEST ", "PASS" if failures == 0 else "FAIL")

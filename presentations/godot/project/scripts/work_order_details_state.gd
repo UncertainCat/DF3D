@@ -255,6 +255,9 @@ func _receive(result: Dictionary,sent: Dictionary) -> void:
 		if sent.details.get("query","")!=query:
 			snapshot=value.duplicate(true);rows=[];_read_choices();return
 		var cursor: int=sent.details.get("cursor",0)
+		# A search changed and restored while this continuation was in flight
+		# emptied the rows it continued: read that search again from the start.
+		if cursor>0 and rows.is_empty():_read_choices();return
 		if not value.get("choices") is Array or value.get("choices_revision",0)<=0 or cursor!=rows.size():_fail(failure);return
 		if cursor>0 and (value.revision!=snapshot.revision or value.choices_revision!=snapshot.choices_revision):_fail(failure);return
 		rows.append_array(value.choices.duplicate(true))

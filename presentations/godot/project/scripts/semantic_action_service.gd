@@ -258,7 +258,11 @@ func poll(delta: float = 0.0) -> void:
 	var abandoned: Array[int] = []
 	for sent in _flight:
 		var item: Dictionary = _requests[sent]
-		var stalled: bool = sent == _flight[0] and int(state.get("revision", 0)) == 0 and int(state.get("status", Status.Idle)) == Status.Rejected
+		# On the serial transport a revisionless rejection can only describe the
+		# one request in flight. A pipelined transport reports producer loss
+		# through transport_alive and a lost reply per request; its idle header may
+		# still name an earlier lost reply, which says nothing about this ticket.
+		var stalled: bool = _window <= 1 and sent == _flight[0] and int(state.get("revision", 0)) == 0 and int(state.get("status", Status.Idle)) == Status.Rejected
 		if not item.unknown and (float(item.elapsed) >= timeout_seconds or stalled):
 			item.unknown = true
 			_publish(sent, {"status": Status.Rejected, "outcome": "unknown", "message": "The result is unknown; it will not be retried automatically"})

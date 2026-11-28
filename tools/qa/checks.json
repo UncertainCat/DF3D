@@ -374,6 +374,15 @@
       "prerequisites": ["extension_build"]
     },
     {
+      "id": "work_order_details_state_test",
+      "lane": "core",
+      "kind": "godot",
+      "script": "res://tests/work_order_details_state_test.gd",
+      "completion": "^WORK_ORDER_DETAILS_STATE_TEST PASS$",
+      "timeout": 30,
+      "prerequisites": ["extension_build"]
+    },
+    {
       "id": "job_settings_view_capture",
       "lane": "gpu",
       "kind": "godot",

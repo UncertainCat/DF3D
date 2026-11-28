@@ -146,6 +146,27 @@ class CatalogTests(unittest.TestCase):
                 self.assertFalse(recorded_location_catalog_ready())
                 (directory / name).write_text("fixture")
 
+    def test_registered_godot_scripts_load_only_committed_fixtures(self):
+        # Lanes the offline gate does not run still need their fixtures. A path
+        # built from a loop variable is expanded with that variable's literals.
+        root = Path(__file__).resolve().parents[2]
+        scripts = {row["script"] for row in load_catalog()["checks"] if row.get("kind") == "godot"}
+        missing, expanded = [], 0
+        for script in sorted(scripts):
+            text = (root / "presentations/godot/project" / script.removeprefix("res://")).read_text(encoding="utf-8")
+            for found in re.finditer(r'"(?:res://\.\./\.\./\.\./)?(fixtures/[\w./%-]+\.json)"(?:\s*%\s*\[?(\w+)\]?)?', text):
+                path, variable = found.group(1), found.group(2)
+                if path.count("%") == 0: names = [path]
+                elif path.count("%s") == 1 and variable:
+                    names = [path.replace("%s", value)
+                             for loop in re.finditer(r"for\s+%s\s+in\s+\[([^\]]*)\]" % re.escape(variable), text)
+                             for value in re.findall(r'"([^"]*)"', loop.group(1))]
+                    expanded += len(names)
+                else: continue
+                missing += [script + " -> " + name for name in names if not (root / name).is_file()]
+        self.assertGreater(expanded, 0)
+        self.assertEqual(missing, [])
+
     def test_registered_profiling_matrix_uses_supported_modes_and_private_outputs(self):
         rows = [row for row in load_catalog()["checks"]
                 if row.get("script") == "res://tests/profiling_mode_test.gd"]

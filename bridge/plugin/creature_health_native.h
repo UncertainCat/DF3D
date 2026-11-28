@@ -1,5 +1,6 @@
 #pragma once
 #include "farm_native.h"
+#include "native_corrections.h"
 #include "df/unit.h"
 #include "df/unit_soul.h"
 #include "df/game_mode.h"
@@ -52,7 +53,9 @@ inline std::optional<std::vector<HealthStatus>> overviewHealth(df::unit* unit) {
     else if(c2.exhaustion>=6000)add("Exhausted",14);else if(c2.exhaustion>=4000)add("Over-exerted",14);else if(c2.exhaustion>=2000)add("Tired",14);
     if(c.winded>0){if(unit->flags1.bits.drowning)add("Drowning",1,2);else add("Winded",7);}
     if(c.nausea>0)add("Nauseous",10);
-    if(c.pain>=100)add("Extreme pain",14);else if(c.pain>=50)add("Pain",6);
+    // Native evaluates pain here and again after bleeding, showing the row
+    // twice; DF3D shows it once, here (native bug register: Overview Pain).
+    if(const auto pain=df3d_corrections::painStatus(c.pain))add(pain->text,pain->color);
     if(c2.numbness>0)add("Numb",3);
     if(unit->body.blood_count<(unit->body.blood_max>>2))add("Pale",5,1);
     else if(unit->body.blood_count<(unit->body.blood_max>>1))add("Faint",13);
@@ -63,8 +66,6 @@ inline std::optional<std::vector<HealthStatus>> overviewHealth(df::unit* unit) {
         const auto bleeding=reinterpret_cast<Read>(const_cast<uint8_t*>(base+0x14d940))(unit);
         if(bleeding>=10)add("Heavy bleeding",4,1);else if(bleeding>0)add("Bleeding",12);
     }
-    // Native evaluates pain twice with different colors. Preserve that ordering.
-    if(c.pain>=100)add("Extreme pain",6,1);else if(c.pain>=50)add("Pain",14);
     if(c.webbed>=10)add("Webbed",15);else if(c.webbed>0)add("Partially webbed",15);
     if(rows.size()<6) {
         const auto injury=reinterpret_cast<Read>(const_cast<uint8_t*>(base+0x13406b0))(unit);

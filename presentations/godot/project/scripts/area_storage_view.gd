@@ -62,7 +62,7 @@ func display(value: Dictionary, can_edit: bool, own_pending := false) -> void:
 		labels[key].visible = key != editing
 		controls[key][0].disabled = not enabled or cap < 0
 		controls[key][1].disabled = not enabled or cap < 0 or current >= cap
-		controls[key][2].disabled = not enabled or cap < 0 or current <= 0 or current - 1 > cap
+		controls[key][2].disabled = not enabled or cap < 0 or current <= 0
 
 func activate(key: String, action: int) -> void:
 	if not enabled or key not in KEYS or action < 0 or action > 2 or controls[key][action].disabled: return
@@ -73,7 +73,10 @@ func activate(key: String, action: int) -> void:
 		entry.position = Vector2(136,48 + KEYS.find(key) * 36)
 		last_entry = ""; entry.text = ""; entry.show(); entry.grab_focus()
 	else:
-		value_requested.emit(key,int(area[key]) + (1 if action == 1 else -1))
+		# Native arrows wrap 32767 and never clamp an out-of-range stored value.
+		# DF3D's increment stops at the usable tile count and its decrement
+		# returns to it (native bug register).
+		value_requested.emit(key,int(area[key]) + 1 if action == 1 else mini(int(area[key]) - 1,maximum(key)))
 
 func accept(value: Dictionary) -> void:
 	# A confirmed write advances only this entry's receipt. Keep its current text,

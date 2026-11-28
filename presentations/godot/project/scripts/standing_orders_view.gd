@@ -40,12 +40,18 @@ func visible_ids() -> Array[int]:
 			if row.visible and int(row.id)<captions().size():ids.append(int(row.id))
 	return ids
 func ammunition_rect() -> Rect2:return Rect2(16,list_top()+264,400,36)
-# Native Workshops input433337 strides51 cells; drawing4353ec strides41.
-# Preserve the observed mismatch until an explicit correction is approved.
+# Native Workshops drawing4353ec strides41 cells but input433337 strides51, so
+# the second column is clicked 10 cells right of its art. DF3D hit-tests the
+# drawn rectangles (native bug register).
 func setting_rect(index: int) -> Rect2:
-	return Rect2(16+(index/8)*408,list_top()+(index%8)*36,400,36) if state.category==0 else Rect2(16,list_top()+index*36,400,36)
-func setting_draw_rect(index: int) -> Rect2:
-	return Rect2(16+(index/8)*328,list_top()+(index%8)*36,400,36) if state.category==0 else setting_rect(index)
+	return Rect2(16+(index/8)*328,list_top()+(index%8)*36,400,36) if state.category==0 else Rect2(16,list_top()+index*36,400,36)
+# The 50-cell buttons overlap at the 41-cell stride; the later-drawn column is
+# on top, so it wins the shared cells.
+func setting_at(point: Vector2) -> int:
+	var ids:=visible_ids()
+	for index in range(ids.size()-1,-1,-1):
+		if setting_rect(ids[index] if state.category==0 else index).has_point(point):return ids[index]
+	return -1
 func allowed() -> bool:return is_visible_in_tree() and (not input_allowed.is_valid() or input_allowed.call())
 func _input(event: InputEvent) -> void:
 	if not allowed():return
@@ -69,11 +75,10 @@ func _gui_input(event: InputEvent) -> void:
 		if category_rect(category).has_point(event.position):state.select_category(category);return
 	if state.phase!=state.Phase.Ready:return
 	if state.category==6 and ammunition_rect().has_point(event.position):hunter_ammunition_requested.emit();return
-	var ids:=visible_ids()
-	for index in ids.size():
-		if setting_rect(ids[index] if state.category==0 else index).has_point(event.position):
-			var id:=ids[index]
-			state.set_value(id,(int(state.settings[id].value)+1)%captions()[id].size());return
+	var id:=setting_at(event.position)
+	if id>=0:state.set_value(id,(int(state.settings[id].value)+1)%captions()[id].size())
+# Keeps a caption inside its row or panel: one glyph per 8-pixel cell.
+static func clip_cells(value: String,cells: int) -> String:return value.left(maxi(0,cells))
 func text(value: String,point: Vector2,color: int=15) -> void:
 	if theme.default_font!=null:theme.default_font.draw_string(get_canvas_item(),point,value,HORIZONTAL_ALIGNMENT_LEFT,-1,12,colors[color])
 func tab(value: String,point: Vector2,token: String,selected: bool,enabled:=true,extra_columns:=0) -> float:
@@ -103,7 +108,7 @@ func _draw() -> void:
 	draw_chrome(state.category)
 	var ids:=visible_ids()
 	for index in ids.size():
-		var id:=ids[index];var rect:=setting_draw_rect(id if state.category==0 else index)
+		var id:=ids[index];var rect:=setting_rect(id if state.category==0 else index)
 		patch("BUTTON_CATEGORY_RECTANGLE",Vector2i(rect.position/Vector2(8,12)),50,3)
 		text(captions()[id][int(state.settings[id].value)],rect.position+Vector2(16,24),15 if state.settings[id].editable else 0)
 	if state.category==3:text("Forbidding of death objects occurs at time of death.",Vector2(32,list_top()+420),7)

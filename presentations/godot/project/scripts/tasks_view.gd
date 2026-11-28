@@ -18,6 +18,12 @@ func configure_tasks(source,model) -> void:
 	visibility_changed.connect(func():
 		if not is_visible_in_tree():_leave_hover())
 	refresh()
+# Native399512 abbreviates a destination name to its column (zero-to-three
+# cells without an ellipsis) but draws the whole name outside the panel when the
+# column width is negative. DF3D draws nothing then (native bug register).
+static func destination_caption(caption: String,cells: int) -> String:
+	if caption.length()<=cells:return caption
+	return caption.left(cells-3)+"..." if cells>3 else caption.left(maxi(0,cells))
 func list_top() -> int:return 48 if wide_tabs else 72
 func capacity() -> int:return maxi(0,int((size.y-list_top()-24)/36))
 func visible_first() -> int:return mini(state.first,maxi(0,state.rows.size()-capacity()))
@@ -128,9 +134,4 @@ func _draw() -> void:
 				if icon!=null:draw_texture_rect(icon,Rect2(664+slot*24,y,24,36),false)
 		if row.building_id>=0:
 			var cells:=int(size.x/8)-102-(2 if state.rows.size()>capacity() else 0)
-			var caption: String=row.building_caption
-			# Native399512 leaves negative-width names untruncated; zero-to-three
-			# cells truncate without an ellipsis. Preserve the narrow-window spill.
-			if cells>=0 and caption.length()>cells:
-				caption=caption.left(cells-3)+"..." if cells>3 else caption.left(cells)
-			text(caption,Vector2(784,y+24))
+			text(destination_caption(row.building_caption,cells),Vector2(784,y+24))

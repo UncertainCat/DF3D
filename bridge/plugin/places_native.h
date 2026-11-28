@@ -444,7 +444,8 @@ inline bool hospitalStatus(df::building_civzonest& selected,BuildingRow& row) {
         }
     }
     // Native draws this over assigned staff on the SAME line without clearing.
-    // Keep both captions so the presentation can preserve that drawing order.
+    // Both captions are sent; the presentation draws the patients on their own
+    // line (native bug register: Places hospital patient count).
     if(patients>0){row.statusOverlay=countCaption(patients,0x162bd28);if(patients!=1)row.statusOverlay+=reinterpret_cast<const char*>(base+0x15e9298);}
     return true;
 }

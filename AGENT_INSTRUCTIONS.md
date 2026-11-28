@@ -198,6 +198,17 @@ copy, fabricated progress percentages or broader native-UI departures.
 
 ## 3. Assets and native UI
 
+- Maintainer direction, 2026-11-28: "I gave the bot instructions to meticulously
+  recreate the dwarf fortress UI, and it might have taken it a bit too much to
+  heart, recreating bugs. It did a good job on the detailing that I want, but
+  yeah I don't need the bugs." Native layout, hierarchy, labels, grouping,
+  actions and copy remain the reference. Confirmed native bugs recorded in
+  ENGINEERING.md's native bug register need not be reproduced and may be
+  corrected without a per-bug approval when the intended behavior is
+  unambiguous. This does not authorize invented visible copy, layout redesign,
+  or replacing native game logic that DF3D reaches by calling DF. Record each
+  correction in the register.
+
 - Maintainer decision, 2026-11-23: retain four confirmed native bug fixes:
   Work-order quantity increments stop at32767 instead of wrapping negative;
   Justice witness lists recalculate capacity immediately on resize; Justice

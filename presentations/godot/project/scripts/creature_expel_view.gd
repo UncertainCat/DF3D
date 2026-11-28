@@ -54,7 +54,8 @@ func refresh() -> void:
 	var snapshot: Dictionary=state.snapshot()
 	if state.phase not in [State.Phase.Choosing,State.Phase.Confirming,State.Phase.Applying]:scrollbar.hide()
 	if state.phase==State.Phase.Refused:
-		# Preserve the recorded native refusal-renderer bug pending approval.
+		# Native shows this text for every refusal reason (native bug register).
+		# The per-reason native strings are not captured, so it stays as is.
 		var yellow: Color=preload("res://scripts/native_creature_text.gd").colors[14]
 		label("Cannot expel or send away:",Vector2(8,0),size.x-24,yellow)
 		label("Nobility",Vector2(8,24),size.x-24,yellow);return

@@ -2,6 +2,7 @@
 #include "farm_native.h"
 #include "labor_eligibility_cache.h"
 #include "knowledge_detail_native.h"
+#include "native_corrections.h"
 #include "df/item_body_component.h"
 #include "df/caste_body_info.h"
 #include "df/body_part_raw.h"
@@ -90,14 +91,16 @@ inline std::optional<CorpsePieceArtwork> corpsePieceArtwork(df::item* source) {
             const auto& colors=df::descriptor_color::get_vector();
             if(first>=0 && first<255 && size_t(first)<colors.size() && colors[first])result.color=first;
             if(pattern->colors.size()<2 || first<0 || first>=255 || pattern->colors[1]<0 || pattern->colors[1]>=255)return result;
-            // c7f1d9 packs the first color again when the second is valid.
-            // Preserve native packing; do not substitute a guessed second color.
+            // c7f1d9 packs the first color again when the second is valid; DF3D
+            // tints the overlay with the pattern's own second color instead
+            // (native bug register: skin item artwork).
             size_t overlay=0x26858a8;
             if(pattern->pattern==df::pattern_type::STRIPES)overlay=0x26858b8;
             else if(pattern->pattern==df::pattern_type::SPOTS)overlay=0x26858c8;
             else if(pattern->pattern==df::pattern_type::MOTTLED)overlay=0x26858d8;
             result.overlay=*reinterpret_cast<const int32_t*>(base+overlay);
-            result.overlayColor=result.color;
+            const int second=pattern->colors[1];
+            result.overlayColor=df3d_corrections::skinOverlayColor(second,colors.size(),size_t(second)<colors.size() && colors[second]);
             return result;
         }
     }

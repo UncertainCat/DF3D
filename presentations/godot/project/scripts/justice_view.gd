@@ -88,6 +88,9 @@ func summary_height() -> int:
 func witness_top() -> int:return list_top()+summary_height()+48
 func witness_capacity() -> int:return maxi(0,int((size.y-witness_top()-24)/60))
 func visible_first() -> int:return mini(state.first,maxi(0,state.rows.size()-capacity()))
+# Native witness captions keep their full length as a minimum width and run
+# past the panel; DF3D clips them at its right edge (native bug register).
+func witness_cells() -> int:return maxi(0,int((size.x-detail_x()-32)/8))
 func witness_first() -> int:return mini(state.witness_first,maxi(0,state.detail.get("witnesses",[]).size()-witness_capacity()))
 func tab_rect(index: int) -> Rect2:
 	var x:=8;var base:=36 if wide_tabs else 60;var y:=base;var result:=Rect2();var selected_y:=base
@@ -161,6 +164,11 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled();return
 	if allowed() and state!=null and (picker_open() or roster_open()) and search.visible and search.editable and event is InputEventKey and event.pressed and not event.echo and event.ctrl_pressed and not event.shift_pressed and not event.alt_pressed and not event.meta_pressed and event.keycode==KEY_F:
 		search.grab_focus();get_viewport().set_input_as_handled();return
+	# The Name header's tooltip advertises Ctrl+n; native UNITLIST_SORT_NAME does
+	# nothing. DF3D activates the header as a plain click does (native bug register).
+	if allowed() and state!=null and (picker_open() or roster_open()) and event is InputEventKey and event.pressed and not event.echo and event.ctrl_pressed and not event.shift_pressed and not event.alt_pressed and not event.meta_pressed and event.keycode==KEY_N:
+		var sorted=roster() if roster_open() else state.candidates
+		sorted.select_sort(C.JusticeCandidateColumn.Name);get_viewport().set_input_as_handled();return
 	if allowed() and state!=null and picker_open() and event is InputEventKey and event.pressed and not event.ctrl_pressed and not event.shift_pressed and not event.alt_pressed and not event.meta_pressed and event.keycode==KEY_LEFT:
 		state.close_candidates();get_viewport().set_input_as_handled();return
 	if state!=null and picker_allowed() and event is InputEventKey and event.pressed and not event.echo and not event.ctrl_pressed and not event.shift_pressed and not event.alt_pressed and not event.meta_pressed and event.keycode in [KEY_ENTER,KEY_KP_ENTER]:
@@ -385,8 +393,9 @@ func _draw() -> void:
 	if witnesses.is_empty() and state.tab!=1:text("No witnesses.",Vector2(x,witness_top()+12),13)
 	for index in mini(witness_capacity(),witnesses.size()-witness_first()):
 		var row: Dictionary=witnesses[witness_first()+index];var row_y:=witness_top()+index*60
-		text(row.witness,Vector2(x,row_y+12));text(row.description,Vector2(x,row_y+24),14)
-		text(row.date,Vector2(x,row_y+36),7);text(row.reported,Vector2(x,row_y+48),7)
+		var cells:=witness_cells()
+		text(clip_cells(row.witness,cells),Vector2(x,row_y+12));text(clip_cells(row.description,cells),Vector2(x,row_y+24),14)
+		text(clip_cells(row.date,cells),Vector2(x,row_y+36),7);text(clip_cells(row.reported,cells),Vector2(x,row_y+48),7)
 func hover_target(point: Vector2) -> String:
 	if state==null:return ""
 	if picker_open() and picker_allowed():

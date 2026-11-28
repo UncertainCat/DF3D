@@ -145,7 +145,32 @@ func run() -> void:
 	check(storage.controls.bins[0].disabled and storage.labels.bins.text == "3","busy controls display authoritative new count")
 	storage.display({"id":39,"revision":13,"tile_count":4,"barrels":0,"bins":0,"wheelbarrows":0},true)
 	check(storage.controls.barrels[0].disabled and storage.controls.wheelbarrows[1].disabled,"legacy unknown storage bound is not inferred from geometry")
-	storage.free(); assets.free()
+	# Native bug register: container-limit arrows misbehave on out-of-range stored
+	# values. The decrement returns to the usable tile count; the increment stays off.
+	edits.clear()
+	storage.display({"id":39,"revision":14,"tile_count":4,"storage_limit":4,"barrels":32767,"bins":0,"wheelbarrows":0},true)
+	check(storage.controls.barrels[1].disabled and not storage.controls.barrels[2].disabled and storage.controls.bins[2].disabled,"out-of-range limit can only be lowered")
+	storage.controls.barrels[2].pressed.emit()
+	check(edits == [["barrels",4]],"lowering an out-of-range limit clamps it to the usable tile count: " + str(edits))
+	storage.free()
+	# Native bug register: Workshop Connections collapses at narrow widths (328
+	# pixels at 1200x800, 112 at 960x600, 64 at 912x552 in native).
+	var links := preload("res://scripts/area_links_view.gd").new()
+	root.add_child(links); links.stockpile_only = true; links.configure(assets)
+	var picks: Array = []; links.pick_requested.connect(func(give): picks.append(give))
+	links.display([{"direction":1,"name":"A stockpile caption far longer than its row can show beside the remove button"}],false,false,true)
+	for window in [Vector2(912,552),Vector2(960,600),Vector2(1200,800)]:
+		links.layout_workshop(window)
+		check(links.size.x == 328.0 and links.position.x >= 32.0,"workshop connections keep their full width at %s" % window)
+		var add := Rect2(links.add_buttons[0].position,Vector2(64,36))
+		check(not add.intersects(Rect2(links.close.position,links.close.size)),"Add and Done do not overlap at %s" % window)
+		check(links.close.position.x + links.close.size.x <= links.size.x - 16,"Done stays inside the panel at %s" % window)
+		var caption: Label = links.rows_box.get_child(0).get_child(1)
+		check(caption.clip_text and caption.position.x + caption.size.x <= links.scroll.size.x - 40,"linked stockpile caption is clipped before its remove button at %s" % window)
+		check(links.scroll.clip_contents,"connection rows are clipped to the panel at %s" % window)
+	links.add_buttons[0].pressed.emit()
+	check(picks == [true],"Add give link starts a pick through the ordinary button")
+	links.free(); assets.free()
 	await process_frame
 	print("AREA_MENU PASS" if failures == 0 else "AREA_MENU FAIL")
 	quit(failures)

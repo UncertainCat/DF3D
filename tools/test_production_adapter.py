@@ -417,4 +417,31 @@ end
 dfhack.job.removeJob=remove
 freed()
 """)
+# Native bug register: Craftsdwarf's Bone page creates wood jobs for bone tools.
+# Native 8c9061 writes material category 2 (wood) into the bone tool's job; the
+# adapter must queue the native bone template (category 32) unchanged.
+lua.execute(r"""
+df.workshop_type[4]='Craftsdwarfs'
+local craft=building(40,4)
+local find=df.building.find
+df.building.find=function(id)if id==40 then return craft end;return find(id)end
+local described={}
+local result=adapter{action=16,seq=5000,production={building_id=40,task_category='craft:32'},mark_write=function()error('read declared a write')end,
+ workshop_requirements=function(job)described[#described+1]=job.material_category.whole end,
+ workshop_task_templates=function()return {
+  {job_type=216,item_subtype=0,material_category={whole=32}},
+  {job_type=216,item_subtype=0,material_category={whole=2}},
+  {job_type=122,material_category={whole=32}}}end,
+ workshop_task_categories=function()return {}end,workshop_caption_matches=function()return true end,
+ workshop_caption_less=function(a,b)return a<b end,workshop_caption=function(j)return 'Native task '..j.job_type..' '..j.material_category.whole end,
+ workshop_reactions=function()return {}end}
+df.building.find=find
+assert(result.ok,'Bone page read failed: '..tostring(result.message))
+local keys={}
+for _,row in ipairs(result.recipes)do keys[row.key]=row.name end
+assert(#result.recipes==2,'Bone page lists only bone templates')
+assert(keys['builtin:216:-1:subtype:0:craft:32:material:32:index:-1']=='Native task 216 32','bone tool keeps the bone material category')
+assert(keys['builtin:122:-1:craft:32:material:32:index:-1']=='Native task 122 32','other bone tasks unchanged')
+for _,whole in ipairs(described)do assert(whole==32,'native input generation receives the bone category')end
+""")
 print('PRODUCTION_ADAPTER PASS')

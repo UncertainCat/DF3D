@@ -3,8 +3,9 @@ extends "res://scripts/standing_orders_view.gd"
 signal navigation_requested(row: Dictionary,inspect: bool)
 signal siege_requested(building_id: int,action: int)
 const PLACE_TABS=["Zones","Locations","Stockpiles","Workshops","Farm plots","Siege engines"]
-# Verbatim native empty-tab instructions, protected163317.
-const EMPTY_CAPTIONS=[["You do not have any zones.", "Zones can be added using the zone menu at the bottom of the screen."], ["You do not have any locations.", "Locations can be created from zones."], ["You do not have any stockpiles", "Stockpiles can be placed using the stockpile menu at the bottom of the screen."], ["You do not have any workshops.", "Workshops are placed using the building menu at the bottom of the screen."], ["You do not have any farm plots.", "Farm plots are placed using the building menu at the bottom of the screen."], ["You do not have any siege engines.", "Siege engines are placed using the building menu at the bottom of the screen."]]
+# Native empty-tab instructions, protected163317. Native omits the Stockpiles
+# period its five siblings carry; DF3D adds it (native bug register).
+const EMPTY_CAPTIONS=[["You do not have any zones.", "Zones can be added using the zone menu at the bottom of the screen."], ["You do not have any locations.", "Locations can be created from zones."], ["You do not have any stockpiles.", "Stockpiles can be placed using the stockpile menu at the bottom of the screen."], ["You do not have any workshops.", "Workshops are placed using the building menu at the bottom of the screen."], ["You do not have any farm plots.", "Farm plots are placed using the building menu at the bottom of the screen."], ["You do not have any siege engines.", "Siege engines are placed using the building menu at the bottom of the screen."]]
 const SIEGE_ACTIONS=[3,4,2,1,0]
 const SIEGE_TOKENS=["FIRE_AT_WILL","PRACTICE_FIRE","PREPARE_TO_FIRE","KEEP_LOADED","NOT_IN_USE"]
 var picture=preload("res://scripts/native_unit_picture_frame.gd").new()
@@ -46,6 +47,10 @@ func column_span() -> int:return 21+maxi(0,int(2*(int(size.x/8)+32-107)/3))
 func navigation_x() -> int:return (column_span()+11)*8
 func status_x() -> int:return 72+int(column_span()/2)*8
 func has_status_column() -> bool:return column_span()>=40
+# Native draws a hospital's patient count over its staff count ("1 patientd").
+# DF3D moves the patients to the row's free second line (native bug register).
+func status_overlay_offset(row: Dictionary) -> int:
+	return 36 if not str(row.get("status_caption","")).is_empty() and str(row.get("secondary_status","")).is_empty() else 24
 func location_caption(value: String) -> String:
 	var cells:=column_span()-3
 	if value.length()<=cells:return value
@@ -150,7 +155,7 @@ func _draw() -> void:
 		elif has_status_column():
 			text(row.job_caption if state.tab==3 else row.status_caption,Vector2(status_x(),y+24),(0 if row.subtitle.is_empty() else 2) if state.tab==4 else 15)
 			text(row.secondary_status,Vector2(status_x(),y+36),10 if state.tab==4 else 15)
-			text(row.status_overlay,Vector2(status_x(),y+24))
+			text(row.status_overlay,Vector2(status_x(),y+status_overlay_offset(row)))
 		if row.has("position"):
 			for slot in 2:
 				var icon: Texture2D=art.texture(["STOCKS_RECENTER","STOCKS_VIEW_ITEM"][slot])

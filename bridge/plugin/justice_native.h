@@ -6,6 +6,7 @@
 #include "df/witness_reportst.h"
 #include "unit_description_native.h"
 #include "location_staff_order_native.h"
+#include "native_corrections.h"
 #include <algorithm>
 #include <array>
 #include <vector>
@@ -56,8 +57,9 @@ inline std::optional<CaseSummary> caseSummary(const df::crime* crime) {
 }
 struct WitnessDates {std::string date,reported;};
 // Case-detail builder473a8d..473ed30 uses the standalone tick and integer
-// formatters. Preserve its year source for Reported (report.year, not
-// reported_year); never invoke the widget builder to obtain these strings.
+// formatters; never invoke the widget builder to obtain these strings. Native
+// pairs the Reported day with the event year; DF3D uses reported_year (native
+// bug register: Witness "Reported" date uses the event year).
 inline std::optional<WitnessDates> witnessDates(const df::witness_reportst& report) {
     auto* base=reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
     static const bool pinned=[base] {
@@ -79,11 +81,13 @@ inline std::optional<WitnessDates> witnessDates(const df::witness_reportst& repo
     static_assert(offsetof(df::witness_reportst,year_tick)==0x10);
     static_assert(offsetof(df::witness_reportst,reported_year_tick)==0x74);
     using Format=void(*)(int32_t,std::string*);
-    std::string year,date,reported;
+    std::string year,date,reportedYear,reported;
     reinterpret_cast<Format>(base+0x52c2b0)(report.year,&year);
     reinterpret_cast<Format>(base+0x7734e0)(report.year_tick,&date);
+    reinterpret_cast<Format>(base+0x52c2b0)(report.reported_year,&reportedYear);
     reinterpret_cast<Format>(base+0x7734e0)(report.reported_year_tick,&reported);
-    return WitnessDates{"Date: "+date+", "+year,"Reported: "+reported+", "+year};
+    auto captions=df3d_corrections::witnessDateCaptions(date,year,reported,reportedYear);
+    return WitnessDates{std::move(captions.date),std::move(captions.reported)};
 }
 namespace detail {
 // Native46e260 consumes only these two maps from its first argument. This is
@@ -314,6 +318,7 @@ inline std::optional<std::string> caption(const df::crime* crime) {
     using Caption=std::string*(*)(std::string*,const df::crime*);
     reinterpret_cast<Caption>(const_cast<uint8_t*>(base)+0x46d660)(&text,&owned);
     if(text.size()>16384)return std::nullopt;
-    return text;
+    // Native bug register: crime type 3 reads "Conspiracy to alow labor".
+    return df3d_corrections::crimeCaption(std::move(text));
 }
 }

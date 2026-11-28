@@ -865,14 +865,21 @@ and drawing, not terrain memory.
 
 ## Native bug register
 
-Confirmed defects in native Dwarf Fortress 53.16 and what DF3D does about each. A correction
-exists only where the maintainer approved it; the approvals are recorded in
-`AGENT_INSTRUCTIONS.md` and each covers that defect only. Everything else is reproduced as native
-does it. Add an entry when a native defect is confirmed, and keep its status current.
+Confirmed defects in native Dwarf Fortress 53.16 and what DF3D does about each. Native layout,
+hierarchy, labels, grouping, actions and copy remain the reference, but DF3D does not reproduce a
+confirmed native defect when the intended behavior is unambiguous (maintainer direction of
+2026-11-28, `AGENT_INSTRUCTIONS.md` section 3; earlier corrections have their own dated approvals
+there). A defect stays reproduced only for a reason its entry states: it is inside a native DF
+routine that DF3D calls, correcting it needs visible copy the maintainer has to supply, or the
+intended behavior could not be established. Add an entry when a native defect is confirmed, and
+keep its status current.
 
-Status values: **Corrected** means DF3D departs from native under a recorded approval and the
-correction is implemented. **Preserved** means no correction is approved and DF3D reproduces the
-native behavior. No correction is currently approved but unimplemented.
+Status values: **Corrected** means DF3D departs from native and the correction is implemented;
+the date is the per-bug approval or, from 2026-11-28, the day it was corrected under the standing
+direction. **Preserved** means DF3D reproduces the native behavior, for the stated reason.
+Corrections dated 2026-11-28 are covered by headless tests (`native_bug_corrections_test`,
+`area_menu_test`, `bridge_policy_tests`, `tools/test_production_adapter.py`); none of them has
+been compared with the live game, and the bridge-side ones have not run against DF.
 
 Addresses are RVAs in the pinned executable, and addresses and offsets are hexadecimal. Fixture fields are written `file.field`. Captures
 named `build/...` are ignored local output and may not exist on another machine; the fixture is
@@ -933,11 +940,12 @@ the durable evidence. Reproductions use a paused, disposable, never-saved clone 
   in renderer `3b1506`, yet a scrollbar arrow is drawn over the soap controls and scroll
   Down/Up moves the invisible list position 0, 1, 0. DF3D hides the bar and cancels scrolling
   when no row fits. Evidence: `native_location_details.json.staff_height_reference`.
-- **New historical personality profiles leave focus counters uninitialized.** Status: Preserved.
-  Constructor `5c02a0` leaves `current_focus` and `undistracted_focus` (offsets 0x184/0x188)
-  unset; any staff assignment that allocates a new profile exposes it. DF3D calls the same
-  native initializer; comparison oracles exclude only these two counters on newly allocated
-  profiles. Evidence: `native_location_details.json.assignment_cleanup_reference`.
+- **New historical personality profiles leave focus counters uninitialized.** Status: Preserved
+  (native routine). Constructor `5c02a0` leaves `current_focus` and `undistracted_focus` (offsets 0x184/0x188)
+  unset; any staff assignment that allocates a new profile exposes it. The profile is
+  allocated inside the native assignment routines DF3D calls; the bridge never constructs or
+  writes a personality profile itself (it only copies one for display), so the defect is left to
+  DF. Comparison oracles exclude only these two counters on newly allocated profiles. Evidence: `native_location_details.json.assignment_cleanup_reference`.
 
 ### Stockpiles
 
@@ -948,10 +956,12 @@ the durable evidence. Reproductions use a paused, disposable, never-saved clone 
   negative budget draws the whole name across the border, scrollbar and map. DF3D keeps the
   native caption data and clips the label inside its column. Evidence:
   `fixtures/areas/native_stockpile_search.json.caption_truncation`.
-- **Container-limit arrows misbehave on out-of-range stored values.** Status: Preserved (DF3D
-  does not reproduce the wrap; it treats such limits as unsupported). With an artificially
-  out-of-range limit the increment arrow wraps 32767 to -32768 and the decrement arrow does not
-  clamp to the tile count. Evidence: `fixtures/areas/native_stockpile_storage.json`.
+- **Container-limit arrows misbehave on out-of-range stored values.** Status: Corrected
+  (2026-11-28). With an artificially out-of-range limit the native increment arrow wraps 32767 to
+  -32768 and the decrement arrow does not clamp to the tile count. DF3D owns these arrows (it
+  sends an absolute value, which the bridge validates against the usable tile count): the
+  increment is disabled at or above that count and the decrement returns an out-of-range value to
+  it. Evidence: `fixtures/areas/native_stockpile_storage.json`.
 
 ### Construction
 
@@ -965,8 +975,8 @@ the durable evidence. Reproductions use a paused, disposable, never-saved clone 
   `fixtures/construction/track_negative_distance_probe.json.gz` fields `history_probe` and
   `fresh_order_verification`.
 - **Material picker reports negative distances for a blocked projected destination.** Status:
-  Preserved in the sense that DF3D never shows them: its owned query treats unreached costs as
-  unreachable. Caller `3bcb50` validates the destination at `selection_pos.z`; if that
+  Corrected in the sense that DF3D has never shown them (recorded 2026-11-28, no code change):
+  its owned query treats unreached costs as unreachable. Caller `3bcb50` validates the destination at `selection_pos.z`; if that
   projection is blocked the flood `8d4f20` gets no seed while the generation advances, and group
   distance `8d69a9` subtracts the generation without a reachability check (candidates report
   -1250001). The mechanism is inferred from static call order. Evidence:
@@ -1016,29 +1026,41 @@ the durable evidence. Reproductions use a paused, disposable, never-saved clone 
   `fixtures/building_management/native_farm.json`, field
   `completed_sheet_discovery_reference.linked_scroll_correction_reference`.
 - **Cancelling demolition of a partly built building drops its construction job.** Status:
-  Preserved. Reproduce: set a 1x1 FarmPlot to build stage 1 of 3, click Remove building, then
+  Preserved (native routine). Reproduce: set a 1x1 FarmPlot to build stage 1 of 3, click Remove building, then
   Cancel removal. The sheet reads "Partially constructed." / "Construction inactive.", the stage
   is still 1/3, the job list is empty and Suspend does nothing. Routine `54c130` (from sheet
   input `1b00a3`) cancels all building jobs through `a67820` and does not recreate
-  ConstructBuilding. DF3D calls the same routine and shows the idle state. Evidence:
+  ConstructBuilding. DF3D calls the same routine (`pending_building_native.h`,
+  `tasks_action_native.h`, `farm_native.h`) and shows the idle state; recreating the job would
+  replace DF's own cancellation logic. Evidence:
   `native_farm.json`, field `pending_construction_reference.removal_return_reference`.
-- **Cage sheet draws a blank row for a contained animal item.** Status: Preserved. Reproduce:
+- **Cage sheet draws a blank row for a contained animal item.** Status: Corrected (2026-11-28).
+  Reproduce:
   select a cage containing a pet item. The pet occupies a blank, inactive row whose checkbox does
   nothing; an animal that is only assigned renders and can be removed normally. Renderer
   `18d450` stores the contained item in temporary `1710` while `18d959` tests the separate
-  `eb8` pointer. Evidence: `native_farm.json`, fields
+  `eb8` pointer. DF3D draws the contained pet's row (portrait, name, status and checkbox) like
+  any other occupant. Its checkbox stays inactive, as in native: assigning a contained item
+  has no native counterpart to compare with and has not been verified live. Evidence:
+  `native_farm.json`, fields
   `completed_sheet_discovery_reference.cage_occupant_body_reference` and
   `.cage_parent_effects_reference`.
-- **Craftsdwarf's Bone page creates wood jobs for bone tools.** Status: Preserved. Reproduce:
+- **Craftsdwarf's Bone page creates wood jobs for bone tools.** Status: Corrected (2026-11-28).
+  Reproduce:
   enable BONE_MAT on a civilization tool (the reference uses ITEM_TOOL_NEST_BOX), open
   Craftsdwarf, then Bone: the page offers "Make wooden nest box" and clicking it creates a job
   with material category 2 and a WOOD input. The write at `8c9061` stores 2 after selecting bone
-  tools. Evidence: `fixtures/production/native_workshop.json.craft_runtime_reference`.
-- **Workshop Connections collapses at narrow widths.** Status: Preserved, including Add taking
-  input priority over Done. The panel is limited to the space left of the workshop sheet
+  tools. DF3D builds this page from DF's task templates and used to rewrite the bone tool's
+  category to wood to match; it now queues the template unchanged (category 32), and DF's own
+  caption and input generation describe the job. Evidence:
+  `fixtures/production/native_workshop.json.craft_runtime_reference`.
+- **Workshop Connections collapses at narrow widths.** Status: Corrected (2026-11-28). The
+  native panel is limited to the space left of the workshop sheet
   (`33579a..3357de`): 328 pixels wide at 1200x800, 112 at 960x600, 64 at 912x552. Controls
-  overlap and captions spill outside the panel. Evidence:
-  `native_workshop.json.workshop_connections_reference.responsive_reference`.
+  overlap, Add takes input priority over Done and captions spill outside the panel. DF3D keeps
+  the 328-pixel panel at every width, so it covers the left edge of the workshop sheet in narrow
+  windows while it is open; linked-stockpile captions are clipped before their remove button.
+  Evidence: `native_workshop.json.workshop_connections_reference.responsive_reference`.
 
 ### Work orders
 
@@ -1052,9 +1074,11 @@ the durable evidence. Reproductions use a paused, disposable, never-saved clone 
   sets `max_workshops` to 1. Input `3c5dc5..3c5dde` tests the broad workshop-limit region before
   Conditions. DF3D gives visible action buttons click and hover priority over the workshop-limit
   controls and keeps native drawing geometry.
-- **Tint ingredient captions repeat the source color.** Status: Preserved. A cerulean dye order
-  displays "Tint white cloth white using midnight blue dye": renderer `2160f5`/`2161c7` reads
-  the source color both times. The only capture is local
+- **Tint ingredient captions repeat the source color.** Status: Corrected (2026-11-28). A
+  cerulean dye order displays "Tint white cloth white using midnight blue dye": renderer
+  `2160f5`/`2161c7` reads the source color both times. DF3D assembles this caption itself from
+  native literals and raw color names and now names the tint the order produces ("Tint white
+  cloth cerulean using midnight blue dye"). The only capture is local
   (`build/stockpile-storage-native-input-20261105-223741`); no fixture records it.
 
 ### Labor, Work Details and Residents
@@ -1067,28 +1091,37 @@ the durable evidence. Reproductions use a paused, disposable, never-saved clone 
   dragging uses the picker offset at +0x120. DF3D uses the displayed picker's own offset.
   Evidence: `fixtures/production/native_standing_orders.json`, Hunter `drag_reference`.
 - **Standing orders Workshops second column draws and clicks at different positions.** Status:
-  Preserved. The second column is drawn 41 cells from the first (`4353ec`) but accepts clicks 51
+  Corrected (2026-11-28). The second column is drawn 41 cells from the first (`4353ec`) but accepts clicks 51
   cells from it (`433337`): at 1200x800 art starts at x 376 and input at x 456, and clicking
-  x 444 toggles first-column weaving. Evidence: `native_standing_orders.json.automation_reference`.
+  x 444 toggles first-column weaving. DF3D hit-tests the drawn buttons; where the 50-cell
+  buttons overlap, the second column, drawn on top, takes the click. Evidence:
+  `native_standing_orders.json.automation_reference`.
 - **Work Details sort tooltips advertise keyboard shortcuts that do nothing.** Status:
-  Preserved. The four sort headers share feed `3c6300..3c647e`, which handles only mouse input;
-  keyboard sort commands leave the order unchanged while Filter (Ctrl+f) works. Evidence:
+  Corrected (2026-11-28). The four sort headers share feed `3c6300..3c647e`, which handles only mouse input;
+  keyboard sort commands leave the order unchanged while Filter (Ctrl+f) works. In DF3D Ctrl+n
+  and Ctrl+i activate the Name and Skills headers as a plain click does, under the right-panel
+  keyboard gate Filter uses. The Cat and Prof tooltips show native's unbound-key "?" and have
+  no shortcut. Evidence:
   `fixtures/production/native_work_details.json.keyboard_discovery.dispatch_reference`.
-- **Work Details long names spill across the worker roster.** Status: Preserved. Custom names
+- **Work Details long names spill across the worker roster.** Status: Corrected (2026-11-28).
+  Custom names
   are unbounded and drawn after the roster. A 40-byte name (39 ASCII bytes plus the first UTF-8
-  byte of an accented letter) extends over the portrait and worker region. DF3D matches the
-  sidebar and header; whole-screen identity is not claimed. Evidence:
+  byte of an accented letter) extends over the portrait and worker region. DF3D clips each
+  name inside its sidebar button (21 cells). Evidence:
   `native_work_details.json.rename_view_reference`.
-- **Work Details skill text exceeds its fixed worker row.** Status: Preserved; DF3D has not
-  reproduced full roster rendering of this case. With all 94 labors enabled on one detail,
+- **Work Details skill text exceeds its fixed worker row.** Status: Corrected (2026-11-28).
+  With all 94 labors enabled on one detail,
   builder `1429ef0` creates 2 to 11 skill captions per three-cell row; later rows cover earlier
-  captions and the last row's extras run over the search box. Evidence:
+  captions and the last row's extras run over the search box. DF3D draws the first two
+  captions, which are the ones that fit the row's two text lines. Evidence:
   `native_work_details.json.worker_skill_text_reference`.
-- **Residents accented search misses the matching activity caption.** Status: Preserved.
-  Reproduce: Residents sorted by Activity; typing `Tâmol` returns no rows while `tamol` returns
+- **Residents accented search misses the matching activity caption.** Status: Corrected
+  (2026-11-28). Reproduce: Residents sorted by Activity; typing `Tâmol` returns no rows while `tamol` returns
   the two "Pray to Tâmol" rows. The textbox keeps UTF-8 and callback `1432700` applies byte
   normalizer `52cee0`, while the activity key is normalized from the CP437 caption.
-  `bridge/plugin/residents_query_native.h` uses the same normalizer.
+  `bridge/plugin/residents_query_native.h` uses the same normalizer; DF3D now sends it the
+  query as CP437 bytes (`residents_state.gd`), so `Tâmol` matches. The shared filter textbox
+  still shows typed non-ASCII characters as their UTF-8 bytes in DF glyphs, as native does.
 
 ### Creature sheet
 
@@ -1110,24 +1143,32 @@ the durable evidence. Reproductions use a paused, disposable, never-saved clone 
   that vector by hand removes only the 242 thoughts. DF3D excludes the owned departing group
   from relative thoughts (`bridge/plugin/creature_expel_action_native.h`). Evidence:
   `native_farm.json.unit_expel_effect_reference.family_reference`.
-- **Expel refusal always says Nobility.** Status: Preserved; unresolved, no correction approved.
+- **Expel refusal always says Nobility.** Status: Preserved (needs native copy).
   Elected office, hereditary office and an absent spouse or child give distinct reason codes
   (1, 0, 3, 7) but the same Nobility text: renderer `15d7c8` switches on global `18a19c0`
-  instead of the sheet's reason field at +0x192c. Evidence:
+  instead of the sheet's reason field at +0x192c. DF3D has the reason code, but the native
+  text for each reason has not been captured (only "Holds elected office" for reason 1, from a
+  static read of jump table `19eb80`), and agents do not author substitute copy. Evidence:
   `native_farm.json.unit_expel_refusal_reference` and `.unit_expel_family_reference`.
-- **Overview shows Pain twice.** Status: Preserved. The health block evaluates pain at both
-  `165cfe` and `1662aa`, so pain 50 shows two Pain rows in palette colors 6 and 14. Evidence:
+- **Overview shows Pain twice.** Status: Corrected (2026-11-28). The health block evaluates pain at both
+  `165cfe` and `1662aa`, so pain 50 shows two Pain rows in palette colors 6 and 14. DF3D's port of that block
+  keeps the first evaluation (Pain in color 6, Extreme pain in 14, after Nauseous) and drops the
+  second. Evidence:
   `native_farm.json.unit_health_reference`.
 
 ### Justice
 
-- **Name sort shortcut does nothing.** Status: Preserved. The tooltip advertises Ctrl+n, but
+- **Name sort shortcut does nothing.** Status: Corrected (2026-11-28). The tooltip advertises
+  Ctrl+n, but
   `UNITLIST_SORT_NAME` leaves priorities and row order unchanged in Guard, Convicts, Interrogate
-  and Convict, while FILTER works. Evidence:
+  and Convict, while FILTER works. In DF3D Ctrl+n activates the Name header of the open roster
+  or picker as a plain click does. Evidence:
   `fixtures/production/native_justice.json.filter_keyboard_reference`.
-- **Witness captions extend past the panel edge.** Status: Preserved. Text constructor
+- **Witness captions extend past the panel edge.** Status: Corrected (2026-11-28). Text
+  constructor
   `14195c0` sets the minimum width to the caption length and nothing reduces it; a long witness
-  name draws past the panel after the case is reselected. Evidence:
+  name draws past the panel after the case is reselected. DF3D clips the four witness lines at
+  the panel's text margin; it does not apply native's abbreviation routine. Evidence:
   `native_justice.json.witness_intrinsic_width_reference`.
 - **Witness list keeps its old row count after the window shrinks.** Status: Corrected
   (approved 2026-11-23). Reproduce: with an open case selected, resize 1200x800 to 912x552;
@@ -1138,30 +1179,44 @@ the durable evidence. Reproductions use a paused, disposable, never-saved clone 
   handler `4761bc` writes the name alone. Reproduce by invalidating only the report text width
   and then invoking render or input. DF3D always uses the renderer's form. Evidence:
   `native_justice.json.intelligence_report_byline_reference`.
-- **Case title "Conspiracy to alow labor".** Status: Preserved. Crime type 3 is misspelled in
-  both the case widget and formatter `46d660`. Evidence: `native_justice.json.caption_reference`.
-- **Witness "Reported" date uses the event year.** Status: Preserved. Builder `473eaa` takes
+- **Case title "Conspiracy to alow labor".** Status: Corrected (2026-11-28). Crime type 3 is
+  misspelled in both the case widget and formatter `46d660`. DF3D calls the formatter and
+  rewrites that exact prefix to "Conspiracy to allow labor". Evidence: `native_justice.json.caption_reference`.
+- **Witness "Reported" date uses the event year.** Status: Corrected (2026-11-28). Builder
+  `473eaa` takes
   the year from the event (offset 0xc) but day and month from `reported_year_tick`; changing
-  only `reported_year` from 106 to 107 still displays "Reported: 15th Slate, 106". Evidence:
+  only `reported_year` from 106 to 107 still displays "Reported: 15th Slate, 106". DF3D formats
+  these two lines itself and uses `reported_year` for the Reported line. Evidence:
   `native_justice.json.witness_dates_reference`.
 
 ### Places, Stocks and items
 
-- **Places hospital patient count is drawn over the staff count.** Status: Preserved. With 4
+- **Places hospital patient count is drawn over the staff count.** Status: Corrected
+  (2026-11-28). With 4
   assigned staff and 1 patient the row reads `1 patientd`: the patient branch
   (`39d857..39db64`) draws at the same coordinates without clearing. DF3D sends the patient
-  text as a separate overlay and draws it over the staff caption. Evidence:
+  text separately and draws it on the row's second status line, below the staff count (on the
+  first line when there is no staff caption). Evidence:
   `fixtures/production/native_places.json.hospital_queue_reference`.
-- **Places empty Stockpiles text lacks its period.** Status: Preserved. With no stockpiles the
-  tab reads "You do not have any stockpiles"; every other empty tab ends in a period. Evidence:
+- **Places empty Stockpiles text lacks its period.** Status: Corrected (2026-11-28). With no
+  stockpiles the native tab reads "You do not have any stockpiles"; every other empty tab ends in
+  a period, and DF3D adds it. Evidence:
   `native_places.json.empty_reference`.
-- **Skin item artwork repeats the first pattern color.** Status: Preserved. Selector `c7f127`
+- **Skin item artwork repeats the first pattern color.** Status: Corrected (2026-11-28).
+  Selector `c7f127`
   copies the first packed color into the overlay slot (`c7f1d9`), so a skin item with
-  STRIPES_ORANGE_BLACK draws ORANGE on both layers. Evidence:
+  STRIPES_ORANGE_BLACK draws ORANGE on both layers. DF3D's owned selector gives the overlay
+  layer the pattern's second color (BLACK). Evidence:
   `fixtures/production/native_stocks.json`, field
   `corpse_item_description_reference.skin_selector_reference`.
-- **Stocks Recenter tooltip says "time".** Status: Preserved. Instruction 205 reads "recenter
-  the view on the time". Evidence: `native_stocks.json.hover_reference`.
+- **Stocks Recenter tooltip says "time".** Status: Preserved (needs maintainer copy).
+  Instruction 205 reads "recenter the view on the time". Correcting it means choosing the word
+  native meant, which agents do not author. Evidence: `native_stocks.json.hover_reference`.
+- **Tasks destination names spill outside the panel at narrow widths.** Status: Corrected
+  (2026-11-28). Native `399512` abbreviates a destination name to its column but draws the whole
+  name outside the panel when the column width is negative, the same mechanism as the stockpile
+  item names above. DF3D draws no name then; the zero-to-three cell truncation and the
+  abbreviation are native. No fixture records the spill.
 
 ### Reports
 
@@ -1174,11 +1229,11 @@ the durable evidence. Reproductions use a paused, disposable, never-saved clone 
 
 ### Native quirks not classified as defects
 
-DF3D reproduces these. They look wrong but have not been confirmed as native defects, and no
-correction is approved.
+DF3D reproduces these. They look wrong but have not been confirmed as native defects. Confirm
+one (and move it to the register above) before correcting it.
 
-- Tasks at narrow widths draws worker Recenter/View controls and untruncated destination names
-  outside the panel; the controls drawn outside are inactive.
+- Tasks at narrow widths draws worker Recenter/View controls outside the panel; the controls
+  drawn outside are inactive.
 - Chores child captions have no bound or ellipsis, spill across nearby controls, and are partly
   erased by checkbox tiles (`native_standing_orders.json`, Chores `long_name_reference`).
 - Kitchen fixed columns overflow the minimum-width frame and its headers clip four cells past

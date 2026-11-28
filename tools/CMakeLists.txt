@@ -36,6 +36,7 @@ add_executable(bridge_policy_tests
   test_room_undo.cpp
   test_bridge_scheduling.cpp
   test_mutation_outcome.cpp
+  test_native_corrections.cpp
   test_item_flag_mask.cpp
   test_client_mailbox.cpp
   test_fortress_population.cpp

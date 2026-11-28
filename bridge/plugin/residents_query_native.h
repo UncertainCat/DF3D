@@ -55,9 +55,10 @@ static_assert(offsetof(QueryContext,query)==0x680);
 }
 
 // Sorts 0..3 retain the ordering provider's identifiers; 4 is Activity.
-// query contains native textbox bytes (UTF-8 from window text events, without
-// CP437 conversion). Callback1432700 normalizes those bytes before storing
-// filter_str; use that same native normalizer, including its accent behavior.
+// Callback1432700 normalizes the textbox bytes before storing filter_str; use
+// that same native normalizer, including its accent folding. Native feeds it
+// the textbox's UTF-8, so an accented query never matches; the presentation
+// sends CP437 bytes instead (native bug register: Residents accented search).
 inline std::optional<std::vector<int32_t>> queryResidents(int sort,bool descending,std::string query) {
     if(sort<0 || sort>4 || !df::global::world || !querySupported())return std::nullopt;
     if(sort<4 && query.empty())return orderedResidents(sort,descending);

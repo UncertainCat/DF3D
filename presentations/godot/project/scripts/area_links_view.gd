@@ -3,10 +3,10 @@ signal pick_requested(give: bool)
 signal unlink_requested(row: Dictionary)
 signal done
 var art = preload("res://scripts/original_ui.gd").new()
+const WORKSHOP_WIDTH:=328.0
 var stockpile_only:=false
 var input_allowed: Callable
 var picking_now:=false
-var actions_enabled:=false
 var body: Control
 var prompt: Label
 var close: Button
@@ -46,7 +46,6 @@ func configure(source) -> void:
 
 	scroll = ScrollContainer.new(); scroll.position = Vector2(0,72); scroll.size = Vector2(312,324)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED; body.add_child(scroll)
-	if stockpile_only:scroll.clip_contents=false
 	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	rows_box = VBoxContainer.new(); rows_box.add_theme_constant_override("separation",0)
 	rows_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL; scroll.add_child(rows_box)
@@ -58,24 +57,12 @@ func configure(source) -> void:
 
 func _apply_scroll() -> void:
 	scroll.scroll_vertical = scrollbar.first * 36
-	if stockpile_only:
-		# Keep horizontal native caption overflow, but only draw/hit the nine visible rows.
-		for index in rows_box.get_child_count():
-			var line=rows_box.get_child(index)
-			var shown: bool=index>=scrollbar.first and index<scrollbar.first+9
-			line.modulate=Color(1,1,1,1 if shown else 0)
-			line.get_child(2).disabled=not actions_enabled or not shown or picking_now
 
 func reset_scroll() -> void:
 	scrollbar.set_rows(0); scrollbar.dragging = false; _apply_scroll()
 
 func _input(event: InputEvent) -> void:
 	if input_allowed.is_valid() and not input_allowed.call():return
-	# Native tests Add Give/Take before the overlapping Done button at narrow widths.
-	if stockpile_only and is_visible_in_tree() and not picking_now and actions_enabled and size.x<176 and event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT and event.pressed:
-		var point: Vector2=body.get_global_transform_with_canvas().affine_inverse()*event.position
-		if Rect2(0,0,64,36).has_point(point):
-			pick_requested.emit(point.x<32);get_viewport().set_input_as_handled();return
 	if not is_visible_in_tree() or not scroll.visible or not event is InputEventMouseButton or not event.pressed: return
 	if event.button_index not in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]: return
 	var local: Vector2 = body.get_global_transform_with_canvas().affine_inverse() * event.position
@@ -91,7 +78,7 @@ func icon_button(token: String) -> Button:
 	return button
 
 func display(rows: Array, picking: bool, give: bool, enabled: bool) -> void:
-	picking_now=picking;actions_enabled=enabled
+	picking_now=picking
 	body.custom_minimum_size.y = 96 if picking else 396
 	prompt.visible = picking
 	prompt.text = ("Select a stockpile to\n" if stockpile_only else "Select a stockpile or\nworkshop to ") + ("give to." if give else "take from.")
@@ -120,7 +107,7 @@ func display(rows: Array, picking: bool, give: bool, enabled: bool) -> void:
 			var direction := icon_button(token); direction.mouse_filter = Control.MOUSE_FILTER_IGNORE; line.add_child(direction)
 			var label := Label.new(); label.position = Vector2(56,0); label.size = Vector2(216,36)
 			if stockpile_only:label.add_theme_color_override("font_color",Color.WHITE)
-			label.text = str(row.name); label.clip_text = not stockpile_only; label.tooltip_text = str(row.name)
+			label.text = str(row.name); label.clip_text = true; label.tooltip_text = str(row.name)
 			label.add_theme_font_size_override("font_size",12); label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER; line.add_child(label)
 			var remove := icon_button("STOCKPILE_CONNECTIONS_REMOVE")
 			remove.set_anchors_and_offsets_preset(Control.PRESET_RIGHT_WIDE); remove.offset_left = -40 if stockpile_only else -32; remove.offset_right = -8 if stockpile_only else 0
@@ -134,9 +121,13 @@ func layout_workshop(viewport: Vector2) -> void:
 	if not stockpile_only or body==null:return
 	var parent_x: float=(floor(viewport.x/8)-98)*8
 	position=Vector2(maxf(32,parent_x-360),48+fposmod(viewport.y,12)*0.5)
-	size=Vector2(parent_x-position.x-32,120 if picking_now else 420)
+	# Native shrinks this panel to the space left of the workshop sheet (112
+	# pixels at 960x600, 64 at 912x552), so its controls overlap and captions
+	# spill. DF3D keeps the 1200x800 width and lets the panel cover the sheet's
+	# left edge while it is open (native bug register).
+	size=Vector2(WORKSHOP_WIDTH,120 if picking_now else 420)
 	close.position.x=size.x-112
-	scroll.size.x=maxf(0,size.x-16-(16 if cached_rows.size()>9 else 0))
+	scroll.size.x=size.x-16-(16 if cached_rows.size()>9 else 0)
 	scrollbar.position.x=size.x-32
 	for line in rows_box.get_children():
-		line.get_child(1).size.x=216
+		line.get_child(1).size.x=scroll.size.x-96

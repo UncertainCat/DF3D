@@ -200,12 +200,9 @@ local function recipes(b,native_requirements,native_caption,native_reactions,nat
        ({[4]=true,[8]=true,[4096]=true,[512]=true,[1024]=true,[2048]=true,[16]=true})[flags])
     elseif craft_material==0 then craft_allowed=fields.mat_type==0 and fields.job_type~=91
     else craft_allowed=flags==craft_material and not (craft_material==2 and fields.job_type==123) end
-    if craft_allowed and craft_material==32 and fields.job_type==216 then
-     -- Native8c9061 selects BONE_MAT tools but emits a wood job. Preserve
-     -- the confirmed native effect until a correction is authorized.
-     local copy={};for key,value in pairs(fields)do copy[key]=value end
-     fields=copy;fields.material_category={whole=2}
-    end
+    -- Native8c9061 selects BONE_MAT tools for the Bone page but writes the
+    -- wood category into the job. DF3D queues the bone template unchanged
+    -- (native bug register: Craftsdwarf's Bone page).
    end
    if craft_allowed and fields.job_type~=df.job_type.CustomReaction and (not fabric or (fields.material_category or {}).whole==fabric) and (not glass or (glass_material and fields.mat_type==glass_material) or (not glass_material and fields.job_type==df.job_type.CollectSand)) then
    local key='builtin:'..fields.job_type..':'..(fields.mat_type or -1)

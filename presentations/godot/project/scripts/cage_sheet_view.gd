@@ -29,9 +29,10 @@ func refresh() -> void:
 	super.refresh()
 	if occupants!=null:_occupants_changed()
 func _occupant_visible(row: Dictionary) -> bool:
-	# Native18d450/18d959 loses the contained-item pointer. Preserve the blank
-	# slot and inactive input until a maintainer approves correcting that bug.
-	return row.get("resolved",false) and not (row.entity==2 and row.contained)
+	# Native18d450/18d959 loses the contained-item pointer and leaves a caged pet
+	# item's row blank and inactive. DF3D draws that row like any other occupant
+	# (native bug register). Unresolved references stay blank slots.
+	return row.get("resolved",false)
 func _process(_delta: float) -> void:
 	if not is_visible_in_tree() or occupants==null or state.snapshot.get("type",-1) not in [27,28]:return
 	for i in range(occupant_scroll.first,mini(occupants.rows.size(),occupant_scroll.first+7)):
@@ -54,7 +55,11 @@ func _gui_input(event: InputEvent) -> void:
 		if event.button_index==MOUSE_BUTTON_LEFT and not state.snapshot.get("cage",{}).get("justice_restraint",true) and not occupants.snapshot.get("justice_restraint",true):
 			for i in range(occupant_scroll.first,mini(occupants.rows.size(),occupant_scroll.first+7)):
 				var row: Dictionary=occupants.rows[i]
-				if _occupant_visible(row) and occupant_check(i).has_point(event.position):occupants.toggle_animal(row.entity,row.id);accept_event();return
+				# A caged pet item's checkbox stays inactive, as in native: assigning a
+				# contained item through this edit has not been verified against DF.
+				if _occupant_visible(row) and occupant_check(i).has_point(event.position):
+					if not (row.entity==2 and row.contained):occupants.toggle_animal(row.entity,row.id)
+					accept_event();return
 	if not removing and state.snapshot.get("type",-1)==28 and contents_allowed() and event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
 		var body: Dictionary=state.snapshot.get("cage",{})
 		if body.get("glass",false) and not body.get("justice_restraint",true):

@@ -92,6 +92,11 @@ func _input(event: InputEvent) -> void:
 				right_keyboard_focus=event.keycode==KEY_RIGHT;get_viewport().set_input_as_handled();return
 			if event.ctrl_pressed and not event.alt_pressed and not event.meta_pressed and not event.shift_pressed and not event.echo and event.keycode==KEY_F and right_keyboard_focus and not state.editing_settings and state.phase==state.Phase.Ready and search!=null:
 				search.grab_focus();get_viewport().set_input_as_handled();return
+			# The Name and Skills header tooltips advertise Ctrl+n and Ctrl+i, which
+			# native never dispatches. DF3D activates the header as a plain click
+			# does, under the same right-panel gate as Filter (native bug register).
+			if event.ctrl_pressed and not event.alt_pressed and not event.meta_pressed and not event.shift_pressed and not event.echo and event.keycode in [KEY_N,KEY_I] and right_keyboard_focus and not state.editing_settings:
+				state.select_sort(C.WorkDetailWorkerSort.Name if event.keycode==KEY_N else C.WorkDetailWorkerSort.Skills);get_viewport().set_input_as_handled();return
 			if search!=null and search.has_focus() and not right_keyboard_focus and event.keycode!=KEY_ESCAPE:
 				get_viewport().set_input_as_handled();return
 	super._input(event)
@@ -327,8 +332,7 @@ func _draw() -> void:
 		var ink:=NameColor.choose(row.name_color,ticks_override if ticks_override>=0 else Time.get_ticks_msec(),0 if ticks_override>=0 else randi_range(0,1))
 		if not ink.is_empty():
 			text(row.first_line,Vector2(304,y+24),int(ink[0])+8*int(ink[2]),240);text(row.second_line,Vector2(304,y+36),int(ink[0])+8*int(ink[2]),240)
-		# Preserve native sequential row overdraw; no overflow correction approved.
-		for skill in row.skills.size():text(row.skills[skill].caption,Vector2(552,y+24+skill*12),15,160)
+		for skill in visible_skills(row):text(row.skills[skill].caption,Vector2(552,y+24+skill*12),15,160)
 		var indicator_x:=760
 		for entry: Dictionary in row.get("assignments",[]):
 			var slot:=Indicators.art_for(entry)
@@ -344,12 +348,19 @@ func _draw() -> void:
 
 	_draw_detail_names()
 
+# Native draws up to 11 skill captions down a three-cell worker row, over the
+# rows below and the search box. DF3D draws the captions that fit the row's
+# two text lines (native bug register).
+const SKILL_LINES=2
+func visible_skills(row: Dictionary) -> int:return mini(SKILL_LINES,row.get("skills",[]).size())
+# Native detail names are unbounded and spill across the worker roster. DF3D
+# clips them inside the 28-cell sidebar button (native bug register).
+func detail_name_width() -> float:return detail_rect(detail_first).size.x-48-8
 func _draw_detail_names() -> void:
-	# Native captions update immediately and may overdraw the roster. Keep
-	# their unbounded width and late drawing order; no clipping exception exists.
+	# Captions still update immediately while a name is being typed.
 	for index in range(detail_first,mini(state.details.size(),detail_first+detail_capacity())):
 		var row: Dictionary=state.details[index]
-		text(name_entry.value if name_target==int(row.index) else row.name,detail_rect(index).position+Vector2(48,24),15)
+		text(name_entry.value if name_target==int(row.index) else row.name,detail_rect(index).position+Vector2(48,24),15,detail_name_width())
 
 func _draw_settings() -> void:
 	patch("HORIZONTAL_OPTION_ACTIVE",Vector2i(33,int(header_top()/12)),6,3);text("Done",Vector2(272,header_top()+24),10)

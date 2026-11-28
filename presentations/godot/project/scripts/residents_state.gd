@@ -4,6 +4,7 @@ signal changed
 signal inspect_ready(tile: Vector3i,unit_id: int)
 signal item_inspect_ready(item_id: int)
 const C=preload("res://scripts/management_contract.gd")
+const Art=preload("res://scripts/original_ui.gd")
 enum Phase { Closed, Reading, Ready, Rejected, Unavailable, Applying, Navigating, ActivityReading, ActivityReady, ActivityRejected }
 var service
 var phase:=Phase.Closed
@@ -63,6 +64,23 @@ func select_sort(value: int) -> void:
 	if phase==Phase.Navigating:return
 	if sort==value:directions[value]=not directions[value]
 	sort=value;first=0;refresh()
+# The native textbox keeps UTF-8 bytes, but the Residents filter folds accents
+# on CP437 bytes, so typing an accented name finds nothing. DF3D sends each
+# character DF can display as its CP437 byte (native bug register). Bytes that
+# are not a complete, displayable character are passed through unchanged.
+static func native_query_bytes(utf8: PackedByteArray) -> PackedByteArray:
+	var out:=PackedByteArray();var at:=0
+	while at<utf8.size():
+		var lead:=utf8[at]
+		var length:=2 if lead>>5==6 else 3 if lead>>4==14 else 4 if lead>>3==30 else 1
+		var code:=lead&(0xff>>(length+1));var complete:=length>1 and at+length<=utf8.size()
+		for next in range(1,length if complete else 1):
+			if utf8[at+next]>>6!=2:complete=false;break
+			code=(code<<6)|(utf8[at+next]&0x3f)
+		var high: int=Art.CP437_HIGH.find(code) if complete else -1
+		if high<0:out.append(lead);at+=1
+		else:out.append(128+high);at+=length
+	return out
 func set_query(value: PackedByteArray) -> void:
 	if activity_open():return
 	if value.size()>128 or value.has(0) or value==query or phase in [Phase.Closed,Phase.Applying]:return
@@ -77,7 +95,7 @@ func refresh() -> void:
 	var owner:=generation
 	var action: int=C.ManagementAction.ResidentsQuery if tab==0 else C.ManagementAction.CreatureListQuery
 	var domain: String="residents" if tab==0 else "creature_list"
-	var intent: Dictionary={"action":action,"sort":sort,"descending":directions[sort],"query_bytes":query}
+	var intent: Dictionary={"action":action,"sort":sort,"descending":directions[sort],"query_bytes":native_query_bytes(query) if tab==0 else query}
 	if tab!=0:intent.tab=tab
 	ticket=service.submit(domain,intent,func(received,result,_sent):
 		if owner!=generation or received!=ticket:return

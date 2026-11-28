@@ -1,6 +1,7 @@
 #pragma once
 #include "work_order_conditions_native.h"
 #include "work_order_dye_native.h"
+#include "native_corrections.h"
 #include "df/plant_raw.h"
 #include "df/job_details_interfacest.h"
 #include "df/job_reqst.h"
@@ -208,8 +209,9 @@ inline std::optional<WorkOrderDetailsObservation> nativeWorkOrderDetails(df::man
                 const auto* raw=colors[size_t(choice.color)];row.swatch=std::array<float,3>{raw->red,raw->green,raw->blue};
             } else {
                 const auto first=name(choice.first),second=name(choice.second);if(!first || !second)return std::nullopt;
-                // Native2160f5/2161c7 repeats the source color in tint captions.
-                if(option.kind==4)row.caption=literal(0x1615814)+*first+" "+substrate+" "+*first+literal(0x1615840)+*second+literal(0x1615838);
+                // Native2160f5/2161c7 repeats the source color where the tint it
+                // produces belongs; DF3D names the target (native bug register).
+                if(option.kind==4)row.caption=df3d_corrections::tintIngredientCaption(literal(0x1615814),*first,substrate,*color,literal(0x1615840),*second,literal(0x1615838));
                 else row.caption="Mix "+*color+literal(0x1615960)+*first+" and "+*second;
             }
             if(choice.available>0) {

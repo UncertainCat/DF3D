@@ -79,6 +79,7 @@ func run():
 	audio_panel.audio = audio
 	root.add_child(audio_panel)
 	var hud = load("res://scripts/fortress_hud.gd").new()
+	hud.session_controls = preload("res://scripts/session_controls.gd").new()
 	hud.audio_panel = audio_panel
 	hud.world = World.new()
 	hud.world.assets = assets
@@ -378,16 +379,20 @@ func run():
 	hud.close_menus()
 	hud.settings_button.pressed.emit()
 	assert(hud.settings.visible)
-	assert(hud.settings_tabs.get_tab_count() == 3)
+	assert(hud.settings_tabs.get_tab_count() == 4)
+	assert(hud.settings_tabs.get_tab_title(3) == "Save game")
+	hud.session_controls.update_session(state, true)
 	for window in [Vector2i(640,480), Vector2i(960,600), Vector2i(1280,720)]:
 		root.size = window
 		for percent in [100,200]:
 			hud.set_ui_scale_percent(percent)
-			for tab in 3:
+			for tab in hud.settings_tabs.get_tab_count():
 				hud.settings_tabs.current_tab = tab
 				for frame in 3:
 					hud.update_state(true,true,state)
 					await process_frame
+				if tab == 3:
+					assert(hud.session_controls.save.is_visible_in_tree() and hud.session_controls.checkpoint_name.is_visible_in_tree())
 				var bounds := Rect2(Vector2.ZERO,hud.logical_view_size())
 				assert(bounds.encloses(hud.settings.get_rect()), "Settings fit the scaled window")
 				assert(bounds.encloses(hud.settings_button.get_rect()), "Launcher stays in the window")

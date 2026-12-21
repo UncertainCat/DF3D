@@ -39,7 +39,7 @@ def error_summary(output):
         if line.startswith("Godot Engine v"):
             process_known.clear()
             supported_rd = False
-            pinned = bool(re.match(r"^Godot Engine v4\.7\.2\.stable\.steam\.ed1daf0bf(?:[ \t]|$)", line))
+            pinned = bool(re.match(r"^Godot Engine v4\.7\.2\.stable\.(?:steam|official)\.ed1daf0bf(?:[ \t]|$)", line))
         if line.startswith(("D3D12 ", "Vulkan ")) and "Using Device #" in line:
             supported_rd = True
         if not re.match(r"^\s*(?:SCRIPT ERROR:|ERROR:|WARNING:|FAIL(?:\b|:))", line):

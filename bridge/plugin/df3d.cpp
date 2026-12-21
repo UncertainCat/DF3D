@@ -232,6 +232,9 @@ struct BridgeState {
     HANDLE mapping = nullptr;
 #endif
     shm::RegionHeader* region = nullptr;
+    // Receipts (including abandoned commands) can outlive the region. Keep
+    // their IDs unique when a new fortress opens in this same DF process.
+    uint64_t lastCommandSequence = 0;
 
     bool mapLoaded = false;
     // Session channel (load/save lifecycle): another bridge process may own
@@ -444,6 +447,7 @@ void destroyRegion(color_ostream& out) {
     destroyTerrain();
 #ifdef _WIN32
     if (state.region) {
+        state.lastCommandSequence = shm::atomicLoadAcquire(&state.region->commandSequence);
         UnmapViewOfFile(state.region);
         state.region = nullptr;
     }
@@ -484,6 +488,7 @@ bool createRegion(color_ostream& out) {
     state.region = static_cast<shm::RegionHeader*>(view);
     shm::initRegion(state.region, static_cast<uint32_t>(mir::SchemaVersion::Current),
                     shm::kDefaultSnapshotCapacity, shm::kDefaultCommandCapacity, 64u * 1024 * 1024);
+    shm::atomicStoreRelease(&state.region->commandSequence, state.lastCommandSequence);
     out.print("df3d: shared memory region '{}' created ({} bytes)\n",
               shm::kDefaultRegionName, size);
     return true;

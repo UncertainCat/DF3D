@@ -27,7 +27,7 @@ if ($Out -eq "") { $Out = Join-Path $repo "fixtures\recorded\capture.df3dfix" }
 $tmp = Join-Path $repo "fixtures\recorded\capture_in_progress.df3dfix"
 $liveClient = Join-Path $repo "build\tools\live_client.exe"
 $inspector = Join-Path $repo "build\consumers\inspector\inspector.exe"
-$dfhackRun = Join-Path $DfPath "hack\dfhack-run.exe"
+$dfhackRun = Join-Path (Get-Df3dRuntime) "hack\dfhack-run.exe"
 
 function Fail($msg) { Write-Host "[capture] FAIL: $msg" -ForegroundColor Red; Exit-Df3dLane; exit 1 }
 
@@ -38,7 +38,7 @@ function Get-FrameCounter {
     if ($line) { return [int]$line } else { return -1 }
 }
 
-foreach ($p in @($dfhackRun, (Join-Path $DfPath "dfhooks.dll"), (Join-Path $DfPath "hack\plugins\df3d.plug.dll"))) {
+foreach ($p in @($dfhackRun, (Get-Df3dBridgePlugin))) {
     if (-not (Test-Path $p)) { Write-Host "[capture] FAIL: missing $p" -ForegroundColor Red; exit 1 }
 }
 foreach ($p in @($liveClient, $inspector)) {
@@ -49,7 +49,7 @@ if (Get-Process steam -ErrorAction SilentlyContinue) {
 }
 
 try {
-    Enter-Df3dLane -DfPath $DfPath -Port $Port
+    Enter-Df3dLane -DfPath $DfPath -Port $Port -RuntimeExtras art
 } catch {
     Write-Host "[capture] FAIL: $($_.Exception.Message)" -ForegroundColor Red; exit 1
 }

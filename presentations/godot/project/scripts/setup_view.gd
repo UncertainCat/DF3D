@@ -9,8 +9,9 @@ func quit(code := 0) -> void:
 # Shared setup presentation. The mock overrides no installation or launch backend.
 var mock_mode := true
 var operation_pending := false
+var file_transaction := false
 const SAMPLES := ["C:/Steam/steamapps/common/Dwarf Fortress", "D:/Games/Dwarf Fortress"]
-const SCENARIOS := ["First setup", "No suggestions", "Unsupported version", "Install fails", "Returning player", "Update required", "Other DFHack"]
+const SCENARIOS := ["First setup", "No suggestions", "Unsupported version", "Returning player"]
 var art = preload("res://scripts/original_ui.gd").new()
 var world: Df3dWorld
 var canvas: Control
@@ -19,7 +20,6 @@ var body: VBoxContainer
 var scenario := 0
 var selected := ""
 var accepted := false
-var installed := false
 var generation := 0
 var page := ""
 var next_button: Button
@@ -36,7 +36,9 @@ func _ready() -> void:
 	call_deferred("start")
 
 func _on_setup_close_requested() -> void:
-	if page == "starting" or (not operation_pending and page != "installing"): quit()
+	# Only a file transaction must finish first. Any other pending request may be abandoned,
+	# so a request that is never answered cannot trap the player in setup.
+	if not file_transaction: quit()
 
 func _exit_tree() -> void:
 	if root != null and root.close_requested.is_connected(_on_setup_close_requested):
@@ -166,18 +168,15 @@ func reset(index: int) -> void:
 	scenario = index
 	selected = ""
 	accepted = false
-	installed = false
-	if index in [4, 5]:
+	if index == 3:
 		selected = SAMPLES[0]
 		accepted = true
-		installed = index == 4
 	reopen()
 
 func reopen() -> void:
 	generation += 1
 	if selected.is_empty(): choose()
-	elif installed: launch()
-	elif accepted: ready()
+	elif accepted: launch()
 	else: acknowledge()
 
 func choose() -> void:
@@ -215,28 +214,22 @@ func choose() -> void:
 			version.text = "DF 53.15" if scenario == 2 else "DF 53.16"
 			if scenario == 2: version.add_theme_color_override("font_color", Color("ff6666"))
 			info.add_child(version)
-			if scenario == 6:
-				version.text = "DF 53.16 / Unsupported DFHack installation"
-				version.add_theme_color_override("font_color", Color("ff6666"))
 	button(body, "Browse…", browse)
 	notice = text("Requires DF 53.16 (Steam build 24557528)." if scenario == 2 else "")
 	if scenario == 1: notice.text = "Choose Dwarf Fortress.exe."
-	if scenario == 6: notice.text = "Uninstall DFHack, then try again."
 	var row := actions()
 	next_button = button(row, "Continue", func():
-		if not selected.is_empty() and scenario not in [2, 6]:
-			if accepted: ready()
+		if not selected.is_empty() and scenario != 2:
+			if accepted: launch()
 			else: acknowledge())
-	next_button.disabled = selected.is_empty() or scenario in [2, 6]
+	next_button.disabled = selected.is_empty() or scenario == 2
 
 func target(path: String) -> void:
-	if path != selected: installed = false
 	selected = path
 	for candidate in choices:
 		choices[candidate].set_pressed_no_signal(candidate == path)
 	notice.text = "Requires DF 53.16 (Steam build 24557528)." if scenario == 2 else ("" if choices.has(path) else path)
-	if scenario == 6: notice.text = "Uninstall DFHack, then try again."
-	next_button.disabled = scenario in [2, 6]
+	next_button.disabled = scenario == 2
 
 func browse() -> void:
 	var picker := FileDialog.new()
@@ -317,38 +310,7 @@ func compact_path(full_path: String, label: Label) -> String:
 func accept_notice() -> void:
 	if not acknowledgment.button_pressed: return
 	accepted = true
-	ready()
-
-func ready() -> void:
-	screen("ready", "Update DF3D" if scenario == 5 else "Set up DF3D")
-	text(selected)
-	if scenario == 5: text("The installed DF3D version differs.")
-	text("Installs DFHack + DF3D. Backs up replaced files.")
-	var row := actions()
-	button(row, "Back", choose)
-	button(row, "Update" if scenario == 5 else "Install", install)
-
-func install() -> void:
-	if selected.is_empty() or not accepted: return
-	generation += 1
-	var ticket := generation
-	screen("installing", "Setting up DF3D")
-	var progress := ProgressBar.new()
-	progress.indeterminate = true
-	progress.show_percentage = false
-	body.add_child(progress)
-	await create_timer(0.01 if test_mode else 1.5).timeout
-	if ticket != generation: return
-	if scenario == 3:
-		screen("failed", "Setup couldn't finish")
-		text("The installation folder isn't writable.")
-		var row := actions()
-		button(row, "Change installation", choose)
-		button(row, "Retry", install)
-		return
-	installed = true
-	screen("done", "DF3D is ready")
-	button(actions(), "Launch DF3D", launch)
+	launch()
 
 func launch() -> void:
 	screen("launched", "Launch simulated")
@@ -365,30 +327,17 @@ func exercise() -> void:
 	assert(page == "acknowledge" and not accepted)
 	acknowledgment.button_pressed = true
 	accept_notice()
-	assert(page == "ready" and accepted)
-	await install()
-	assert(installed and page == "done")
+	assert(page == "launched" and accepted)
 	reopen()
 	assert(page == "launched")
 	reset(2)
 	target(SAMPLES[0])
 	assert(next_button.disabled)
 	reset(3)
-	target(SAMPLES[0])
-	accepted = true
-	await install()
-	assert(page == "failed" and not installed)
-	reset(6)
-	target(SAMPLES[0])
-	assert(next_button.disabled and not accepted and not installed)
-	next_button.pressed.emit()
-	assert(page == "choose")
-	reset(5)
-	assert(page == "ready" and accepted and not installed)
-	install()
+	assert(page == "launched" and accepted)
 	reset(1)
 	await create_timer(0.03).timeout
-	assert(page == "choose" and not installed and selected.is_empty())
+	assert(page == "choose" and selected.is_empty())
 	target(SAMPLES[0])
 	acknowledge()
 	assert(walkers.textures.size() == walkers.VARIANT_COUNT)
@@ -418,11 +367,6 @@ func exercise() -> void:
 		assert(card.size.x <= root.size.x and card.position.y >= 50)
 		await RenderingServer.frame_post_draw
 		root.get_texture().get_image().save_png(OS.get_environment("DF3D_MOCK_CAPTURE").get_base_dir().path_join("unsupported.png"))
-		reset(6)
-		target(SAMPLES[0])
-		for i in 4: await get_tree().process_frame
-		await RenderingServer.frame_post_draw
-		root.get_texture().get_image().save_png(OS.get_environment("DF3D_MOCK_CAPTURE").get_base_dir().path_join("foreign-dfhack.png"))
 	print("SETUP_MOCK_PASS")
 	quit()
 

@@ -31,9 +31,9 @@ reports its feature unavailable rather than calling into DF.
 
 | What | Value |
 |---|---|
-| DFHack | 53.16-r1 + df3d patches (branch `df3d/53.16`, head `39b289bb0891b3d96f56a34defe6a6f5552f89aa`), fork: github.com/UncertainCat/dfhack |
+| DFHack | 53.16-r1 + df3d patches (branch `df3d/53.16`, head `2ee1f1a1dbc84f4138a662fe4959b5b834032934`), fork: github.com/UncertainCat/dfhack |
 | df-structures | 53.16-r1 + codegen teardown fix (`27097fdca2f4ab81492d0543b45518039d0a7fef`, branch `df3d/53.16`), fork: github.com/UncertainCat/df-structures |
-| dfhooks | upstream + C4455 fix (`2a43bca84ccfbe3ad6605eb47a5afcdd348cd673`, branch `df3d/fixes`), fork: github.com/UncertainCat/dfhooks |
+| dfhooks | upstream + C4455 fix and session library selection (`d931bb54f63a256913467a60dd468112cd2739f9`, branch `df3d/fixes`), fork: github.com/UncertainCat/dfhooks |
 | Working tree | `external/dfhack` (pinned submodule; its own repository) |
 
 ## Wire compatibility
@@ -53,7 +53,8 @@ Rules for changing a version:
 
 - A change that alters what either peer must send or accept bumps the version. Update the
   constant, the region name where the version is part of it, the schema defaults and the
-  validators together, then rebuild and reinstall the bridge and the viewer together.
+  validators together, then rebuild the bridge, restage the runtime (`tools/build_bridge.ps1`)
+  and rebuild the viewer together.
 - Recorded fixtures and old captures made at an earlier version cannot supply facts that the
   earlier version did not carry. Leave such facts unavailable; never synthesize them during a
   migration.
@@ -64,7 +65,7 @@ Rules for changing a version:
 
 | What | Value |
 |---|---|
-| Godot | 4.7.2 stable, Steam install (`godot.windows.opt.tools.64.exe`, `4.7.2.stable.steam.ed1daf0bf`) |
+| Godot | 4.7.2 stable, Steam (`4.7.2.stable.steam.ed1daf0bf`) or official Windows x64 (`4.7.2.stable.official.ed1daf0bf`) |
 | godot-cpp | commit `7e18e40d7591429f915035a7de7cf79457d555cc` at `external/godot-cpp` (bundled extension API: 4.7-stable) |
 
 godot-cpp is pinned to a master commit whose bundled extension API matches Godot 4.7, not to a release tag.

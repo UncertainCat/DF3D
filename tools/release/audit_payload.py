@@ -106,8 +106,9 @@ def audit(root: Path) -> dict:
         if path.suffix.lower() not in (".dll", ".exe"):
             continue
         checked += 1
-        # DFHack explicitly loads its libraries from hack/; the host executable
-        # loads app-local CRT from the DF root. Godot export siblings are direct.
+        # DFHack explicitly loads its libraries from hack/, where the package's CRT also
+        # sits for its command client. Inside DF they use the CRT DF itself ships, as does
+        # the dfhooks shim staged into the game folder. Godot export siblings are direct.
         local_dirs = [path.parent]
         if "bridge" in path.relative_to(root).parts:
             local_dirs += [root / "bridge", root / "bridge/hack"]

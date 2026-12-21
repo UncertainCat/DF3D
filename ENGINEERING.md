@@ -15,9 +15,9 @@ Fortress that publishes game state and executes semantic commands), the **core**
 `worldmodel/`, engine-independent C++), and the **viewer** (`presentations/godot`, a Godot project
 plus a native GDExtension).
 
-**Status.** The current management preview is 0.3.0-rc.1. A product launch owns a native DF child
-session and renders its terrain, creatures, items and animations; pause, unpause, Save game and
-Exit game are available from Settings. Public entry points are defined in
+**Status.** The current management preview is 0.3.0-rc.2. A product launch owns a native DF child
+session and renders its terrain, creatures, items and animations. The HUD provides Play and Pause.
+Settings provides Save game and Exit game. Public entry points are defined in
 `presentations/godot/project/scripts/ui_availability.gd`: the designation and inspection tools
 (Dig, Chop trees, Gather plants, Smooth, Remove, Inspect, Inspect buildings), world hover, Reports
 and alerts, Build/construction, Stockpiles, Zones and Locations, Work orders, Residents (Citizens),
@@ -35,6 +35,10 @@ The upper-right gear opens DF3D Settings. Escape opens the menu from normal play
 again; active panels, designation tools and captured Walk input handle Escape first, and holding
 Escape does not repeatedly toggle the menu. F10 is the interface recovery shortcut.
 
+In a loaded fortress, **Settings → Save game → Save checkpoint** writes a new manual checkpoint
+through DF. Use a new name. Duplicate names are refused. The viewer stays in the fortress and
+blocks duplicate submissions and exit confirmation while the save is pending. Exit never saves.
+
 Display offers Windowed or Borderless fullscreen; Apply previews, **Keep changes** persists, and
 **Revert**, closing Settings or a 15-second timeout restores the previous window. Interface scale
 is automatic by default (the native 190x64 target grid, independent of world zoom; captured in
@@ -45,15 +49,21 @@ and Sitemap adornments are omitted at the maintainer's request. No extracted art
 
 ## Windows package
 
-Run `DF3D-<version>-windows-x64.exe`, choose the installed Dwarf Fortress, and on the **Set up
-DF3D** screen press **Install** with the game closed. The launcher discovers Steam libraries and
-also accepts `DF3D_DF_PATH` or a folder chosen with **Browse…**. Godot and the required runtimes are
-included.
+Run `DF3D-<version>-windows-x64.exe`, choose the installed Dwarf Fortress, acknowledge the
+notice and DF3D starts. The launcher discovers Steam libraries and also accepts `DF3D_DF_PATH`
+or a folder chosen with **Browse…**. Godot and the required runtimes are included.
 
-Setup verifies file hashes and backs up replaced files under `%LOCALAPPDATA%\DF3D\backups`. An
-interrupted setup must be restored before retrying. **Restore bridge files** reverses setup and
-refuses to overwrite files changed afterward. Extracted application files and logs are under
+Nothing is installed into the game folder. The package carries the DF3D runtime (see
+[DF3D runtime](#df3d-runtime)) under `%LOCALAPPDATA%\DF3D\versions`, and a session points the game
+at it. For the length of a session the launcher replaces `dfhooks.dll` in the game folder with
+the runtime's build and puts the previous file back on exit; the kept copy is under
+`%LOCALAPPDATA%\DF3D\shim`. A DFHack the player already has there is not loaded, configured or
+changed. Logs, the session's DFHack configuration and startup diagnostics are also under
 `%LOCALAPPDATA%\DF3D`.
+
+Versions before this installed their DFHack into the game folder. Such an installation is inert
+now. **Restore bridge files** removes it from its recorded backup and refuses to overwrite files
+changed since.
 
 The release launcher starts DF and the viewer inside one Windows kill-on-close job and refuses to
 attach to an existing DF instance. Either child exiting ends the owned session; launcher failure
@@ -67,13 +77,15 @@ Packaging and checks:
 - `python tools/release/build_payload.py [--version V] [--output DIR]` builds the payload and
   launcher; `python tools/release/audit_payload.py DIR` audits it.
 - `tools/release/smoke_package.ps1 -Artifact <exe> [-DfPath ...] [-SourceSave ...]` runs the
-  exact-package smoke (relocated extraction, setup/restore, system-only PATH, isolated profile,
-  fortress GPU frame, source-save preservation). It permits exactly one change to the copied
+  exact-package smoke (relocated extraction, the package's own runtime, system-only PATH,
+  isolated profile, fortress GPU frame, source-save preservation, a game folder left without
+  DFHack files). It permits exactly one change to the copied
   `events-dfhack.log`: the `SC_WORLD_LOADED` line upstream DFHack appends when the copy lives
   under the game's save root.
 - `python tools/release/test_lifecycle.py` (gate check `release_lifecycle_test`) tests launcher
-  process ownership with stand-ins: cleanup, failed startup, owner crash, duplicate cleanup and
-  unrelated-process preservation. `release_close_test` covers exit confirmation. Neither
+  process ownership with stand-ins (cleanup, failed startup, owner crash, duplicate cleanup and
+  unrelated-process preservation) and the session's `dfhooks.dll` staging: added, replaced,
+  recovered after a session without cleanup, and left alone when something else replaced it. `release_close_test` covers exit confirmation. Neither
   exercises a real save or certifies a package.
 
 ## Build from source
@@ -88,7 +100,7 @@ What you need:
   `C:\Strawberry\perl\bin` to PATH if the perl on PATH lacks the module).
 - Python 3.12 for the test suite; `pip install -r requirements-dev.txt` adds `lupa` for the Lua
   adapter checks.
-- Dwarf Fortress 53.16 and Godot 4.7.2 (editor build), both from Steam.
+- Dwarf Fortress 53.16 from Steam and Godot 4.7.2 (Steam or official Windows editor).
 - PowerShell 7 (`pwsh`) or Windows PowerShell 5.1.
 
 Exact builds are in [PINS.md](PINS.md). DFHack and godot-cpp are pinned Git submodules; a source
@@ -135,23 +147,58 @@ The extension builds `presentations/godot/project/bin/df3d_godot.dll` and refuse
 The import step registers its native classes; run it after every extension build, with Godot
 closed.
 
-Build and install the bridge. Register DF3D as a DFHack external plugin once (the file is ignored
-by DFHack's Git), then, with Dwarf Fortress closed, build and install the DFHack fork and plugin
-into the game (`-SkipInstall` builds only, staging under `build\dfhack-stage` when no path is
-given):
+Build the bridge and stage the runtime. Register DF3D as a DFHack external plugin once (the file
+is ignored by DFHack's Git), then build the DFHack fork and plugin:
 
 ```powershell
 New-Item -ItemType Directory -Force external/dfhack/plugins/external | Out-Null
 'add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../../../bridge/plugin" df3d-plugin)' |
     Set-Content -Encoding ascii external/dfhack/plugins/external/CMakeLists.txt
-./tools/build_bridge.ps1 -DfPath $dfPath
+./tools/build_bridge.ps1
 ```
 
-Installation is additive (`dfhooks.dll`, `dfhooks_dfhack.ini`, `hack\`, `dfhack-run.exe`); the
-script refuses to install while DF is running and verifies `dfhooks.dll`,
-`hack\plugins\df3d.plug.dll` and `hack\dfhack-run.exe` afterward. Rebuild the bridge, core and
-extension together whenever a management, session or snapshot version changes; mismatched peers
-cannot connect.
+The script installs nothing into Dwarf Fortress. It stages the runtime under `build\df3d-runtime`
+and refuses to replace it while DF is running. Rebuild the bridge, core and extension together
+whenever a management, session or snapshot version changes; mismatched peers cannot connect.
+
+### DF3D runtime
+
+`tools/stage_runtime.ps1` is the one definition of what DF3D runs inside Dwarf Fortress: DFHack's
+core and Lua library, the `df3d` plugin, the `lua` command, and DF3D's own default init files.
+It has no other plugins, no other scripts and none of DFHack's tools; the default init starts
+nothing, and world load keeps DFHack's `quickfix` library call. `Play.cmd`, every lane and the
+Windows package start from this same layout, and a lane adds to it only by asking (below), so a
+bridge helper cannot pass in development by leaning on something a full DFHack happens to load.
+
+A session, in development and in the package alike:
+
+- sets `DFHOOKS_LIBRARY` to the runtime's `hack\dfhooks_dfhack.dll`. The `dfhooks.dll` shim then
+  loads only that library and ignores the `dfhooks_*` files in the game folder (fork change in
+  `depends/dfhooks`). Without the variable the shim behaves like the stock one.
+- sets `DFHACK_CONFIG_PATH` to a session-owned folder. DFHack's core keeps its configuration,
+  init scripts and `remote-server.json` there, not in the game's `dfhack-config`, and does not
+  run the init scripts in the game's root folder or in a save's `init` folder, which belong to
+  the player's own DFHack setup (fork changes in `library/include/Core.h`, `library/Core.cpp`
+  and `library/RemoteServer.cpp`).
+- replaces `dfhooks.dll` in the game folder with the runtime's build and restores the previous
+  file afterwards, or at the next session if this one ended without cleanup. A file something
+  else replaced meanwhile is left as it is, and the kept copy is then set aside, not deleted.
+  The kept copy is removed only once the original is verifiably back. The launcher keeps it
+  under `%LOCALAPPDATA%\DF3D\shim`, restores every installation it has a record for when it
+  starts, and will not stage over a lane's unfinished staging; a lane keeps it beside the file.
+
+The scripts are left out for a reason beyond size. DFHack's core loads every script at startup,
+and several rewrite files under a hardcoded `dfhack-config/` path in the game folder, which the
+configuration override cannot redirect.
+
+A lane that needs a DFHack piece the product does not ship asks for it explicitly:
+`Enter-Df3dLane -RuntimeExtras art`, `scripts` or `plugin:<name>` runs that lane on a private
+copy of the staged runtime (`build\df3d-lane-runtime`) with only those added, and
+`Add-DfLaneScript` puts single scripts in the lane's configuration folder. The lanes driven by
+`df3d-smoke.lua` and the stockpile oracles use DFHack's UI scripting (`art`), work-orders
+acceptance uses the `eventful` plugin, and the arena lane uses DFHack tools (`scripts`). A
+lane with `scripts` no longer runs what the product ships; `management_read_live` runs with no
+extras for that reason.
 
 ## Play
 
@@ -163,7 +210,7 @@ paused:
 ```
 
 For Steam installations `./Play.cmd` alone discovers both paths. `./Play.cmd -CheckInstall` prints
-the resolved paths and checks that the executables, extension and bridge files exist, without
+the resolved paths and checks that the executables, extension and staged runtime exist, without
 starting the game or changing preferences. It checks file presence only; version compatibility
 and runtime loading are checked by the `install_connection_smoke` live lane. `-Profile basic` or
 `-Profile deep` enables diagnostic profiling (output under `build/profiles/`).
@@ -173,13 +220,16 @@ ends that session without saving**, so use Save game in Settings first. Sessions
 120 minutes by default; `-MaxMinutes` changes that.
 
 Recovering by hand: a session rewrites `prefs/init.txt` in the Dwarf Fortress folder (backup:
-`prefs/init.txt.df3d-backup`) and adds `dfhack-config/init/dfhackzzz_df3d_menu.init` (containing
-`enable df3d`), reverting both on exit. After an interrupted session the next launch restores the
-backup; if `prefs/init.txt` was edited since, it keeps the current file and moves the old backup
-aside. To recover by hand with the game closed, copy the backup over `prefs/init.txt` and delete
-the menu init file.
+`prefs/init.txt.df3d-backup`) and replaces `dfhooks.dll` there (backup: `dfhooks.dll.df3d-backup`
+when there was a file, with `dfhooks.dll.df3d-staged` recording what was put in its place), reverting both on exit. Its DFHack
+configuration, including the init file that enables the bridge, is in `build\df3d-lane-config`,
+not in the game folder. After an interrupted session the next launch restores both backups; if
+`prefs/init.txt` was edited since, it keeps the current file and moves the old backup aside, and
+a `dfhooks.dll` that is no longer the runtime's is left alone. To recover by hand with the game
+closed, copy each backup over its file, or delete `dfhooks.dll` if it has no backup, and delete the
+backup and the `.df3d-staged` record.
 
-Attach to a running game: run `enable df3d` in its DFHack console, then:
+Attach to a running game that was started on the DF3D runtime with its bridge enabled:
 
 ```powershell
 ./Play.cmd -Attach -DfPath $dfPath -GodotExe $godotExe
@@ -187,8 +237,8 @@ Attach to a running game: run `enable df3d` in its DFHack console, then:
 
 Attach requires exactly one running Dwarf Fortress process whose executable matches `-DfPath` and
 whose bridge reports mirroring enabled (DFHack port 5010 unless `-Port` is given). It preserves the
-game's pause state, does not write the game's preferences, and leaves the game running when the
-viewer closes.
+game's pause state, does not write the game's preferences or stage anything in its folder, and
+leaves the game running when the viewer closes.
 
 ## Tests and known problems
 
@@ -224,9 +274,17 @@ are registered in `tools/qa/checks.json`:
 - `core`: asset-free C++ behavior, transport and headless Godot management contracts.
 - `assets`: headless Godot UI and adapter checks that need the installed game assets.
 - `gpu`: real renderer storage and upload behavior (runs Godot capped at 30 FPS).
-- `bridge`: the pinned MSVC/DFHack build with `-SkipInstall`; no install or live game.
+- `bridge`: the pinned MSVC/DFHack build and runtime staging under `build`. No game is started.
 - `live`: protected DF processes with authoritative readback (`reload_lane_test`,
-  `recorded_session_live`, `install_connection_smoke`, `audio_takeover_test`).
+  `recorded_session_live`, `install_connection_smoke`, `management_read_live`,
+  `audio_takeover_test`). `recorded_session_live` reads a fresh destination catalog, selects a
+  new folder on the current timeline, reloads the resulting save and exercises the Settings
+  checkpoint control under a unique test name. It also checks that dig command IDs keep
+  increasing across a reload. The bridge can still be repeating earlier receipts when
+  it creates a new shared memory region, so reusing IDs would invalidate a snapshot.
+  `management_read_live` loads a disposable fortress copy and sends the first read of
+  each management domain through the viewer's action service, failing on a
+  refusal, an unanswered read or a Lua error in DF's log.
 
 Options: `--lane offline|core|assets|gpu|bridge|live`; `--check ID` (repeatable) runs named
 checks plus their prerequisites; `--allow-live` authorizes protected live checks (never selected
@@ -234,8 +292,8 @@ by default); `--reuse-build` accepts only an exact matching prior build stamp; `
 overrides check timeouts; `--output DIR` must be empty (default: a timestamped directory under
 `build/qa`, of which the newest ten are kept); `--godot` and `--df-path` default to `DF3D_GODOT`
 and `DF3D_DF_PATH`. Live checks also require `bridge_attested`: the plugin built by the `bridge`
-lane for the current source must be byte-identical to the installed
-`hack/plugins/df3d.plug.dll`. The gate strips other `DF3D_*` variables from checks, writes
+lane for the current source must be byte-identical to the one in the staged runtime
+(`build/df3d-runtime/hack/plugins/df3d.plug.dll`). The gate strips other `DF3D_*` variables from checks, writes
 `summary.json`, and exits 0 for `passed` or `passed_with_known_issues`, 1 for `failed` and 2 for
 `incomplete` (missing prerequisites or source changed during the run). Tests that need a protected
 oracle are listed in the manifest's `exclusions` with the command that drives them.
@@ -250,8 +308,8 @@ evidence.
 Known Godot engine diagnostics make a check report `passed_with_known_issues` rather than
 pass. The rules live in `tools/qa/diagnostics.py`. Each signature matches the pinned engine's
 message together with its adjacent engine callsite. The same message at a different callsite
-stays unclassified and fails. The signatures are recognized only with the Steam Godot build's
-version string, so the official Godot download runs the viewer but fails those checks.
+stays unclassified and fails. The signatures are recognized only for the Steam and official Godot
+4.7.2 builds at the exact revision in PINS.md.
 
 Known signatures:
 
@@ -281,6 +339,8 @@ the player's game and saves:
 - Launched processes start suspended, are assigned to a kill-on-close job object and then resumed,
   so DF never runs uncontained; they normally run on a hidden desktop.
 - Preferences are staged silent and windowed and restored on exit (see Recovering by hand).
+- DF runs the staged DF3D runtime with a lane-owned configuration folder that is recreated for
+  each lane (see DF3D runtime). Init files and scripts a lane stages go there.
 
 Write-capable or acceptance lanes use a new disposable copy of a save, never an existing save, and
 hash it before and after. `tools/smoke/SaveIsolation.psm1` (`New-DfSaveBackup`,
@@ -401,22 +461,23 @@ and run `python tools/test_track_shape_callback.py <exe>`. It performs no game I
 
 ### Installation tests
 
-- `tools/release/test_lifecycle.py` covers trusted user modifications, version changes,
-  rejection without a marker, marker rollback, and install and restore with isolated synthetic
-  files.
+- `tools/release/test_lifecycle.py` covers game validation beside another DFHack or an earlier
+  DF3D installation, and staging and restoring `dfhooks.dll`, with isolated synthetic files.
 - `tools/release/test_setup_session.ps1 -Payload <payload> -Game <copy>` checks the real scene
   handoff, unchanged process and window identity, startup failure, native DF death, app closure
-  and forced termination. `-Cases` selects a subset of `startup-failure`, `close`, `app-crash`,
-  `df-crash` and `controller-crash`. The game copy must be under `build`. It runs inside the
+  and forced termination. The copy is given a stand-in player's DFHack shim and init script;
+  every case must leave the game folder as it was and must not run that script. `-Cases` selects
+  a subset of `startup-failure`, `bridge-failure` (two minutes: DF starts but its command port
+  is taken), `close`, `app-crash`, `df-crash` and `controller-crash`. The game copy must be under `build`. It runs inside the
   protected lane and never loads a save.
 - `tools/release/test_setup_ui.ps1 -Payload <extracted-payload> -Game <build-game-copy>` checks
-  real UI and backend targeting, acknowledgment, installation and remembered reopen against a
-  disposable copy under `build`, then restores its bridge. Its profile and caches are isolated
+  real UI and backend targeting, acknowledgment and remembered reopen against a disposable copy
+  under `build`. Its profile and caches are isolated
   and it does not start a fortress.
 - The interactive setup mock runs with `tools/release/MockSetup.cmd` (or
   `powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/mock_setup.ps1`). It uses
   sample installation and save paths and in-memory acceptance and install state. Browse only
-  selects a path, Copy path writes the clipboard, and install, update and launch are simulated.
+  selects a path, Copy path writes the clipboard, and launch is simulated.
   The real installation is read only for UI artwork. Output stays under `build/setup-mock`. It
   never calls the release installer or starts DF. A scenario picker selects setup cases;
   `-Test` runs a self-test. The mock entry point is excluded from exports.
@@ -428,7 +489,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/smoke/menu_startup_tes
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/smoke/attach_lifecycle_test.ps1
 ```
 
-- With DF closed and the bridge installed, this protected check discovers the real
+- With DF closed and the runtime staged, this protected check discovers the real
   installation, starts DF at its title screen, verifies the bridge is enabled, and starts the
   headless viewer with a fresh asset cache and a system-only `PATH`. It records binary hashes and
   logs under `build/install-connection-*`, restores preferences, and never loads or saves a
@@ -439,8 +500,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/smoke/install_connecti
 ```
 
   It is also registered as `install_connection_smoke` in the `live` lane, where selecting it
-  needs `--allow-live` and an attested bridge. Run directly, it tests the binaries currently
-  installed, not binaries built from the current checkout.
+  needs `--allow-live` and an attested bridge. Run directly, it tests the runtime currently
+  staged, which may be older than the current checkout.
 
 ### Known problems
 
@@ -466,9 +527,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/smoke/install_connecti
 - Most management acceptance uses paused, controlled fixtures. Outcomes that need the simulation
   to advance naturally (job completion, hauling, power, triggering) are mostly unverified; the
   subsystem sections list the specific gaps.
-- The release launcher trusts `df3d-install.json`. Launch does not hash DLLs or check for extra
-  plugins. The DF executable build is still checked. There is no migration from installations
-  made before that marker existed: an unmarked DFHack install is rejected.
+- An earlier in-game DF3D installation is not removed automatically. It is inert during DF3D
+  sessions, but it still loads when the player starts Dwarf Fortress directly, until they use
+  **Restore bridge files**.
+- The launcher and the lanes use fixed DFHack command ports (5000 and 5010). Something else
+  listening there makes startup time out.
 - Process cleanup cannot recover unsaved game progress after a crash or forced termination.
 - Release artifacts are unsigned.
 - Vulkan resize acceptance covers recorded fixtures on one GPU and driver.
@@ -510,27 +573,33 @@ and run:
 ```powershell
 python tools/release/build_payload.py
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/smoke_package.ps1 `
-    -Artifact build/release-0.3.0-rc.1/DF3D-0.3.0-rc.1-windows-x64.exe
+    -Artifact build/release-0.3.0-rc.2/DF3D-0.3.0-rc.2-windows-x64.exe
 ```
 
 - The builder takes the version from `config/version` in
-  `presentations/godot/project/project.godot` (currently `0.3.0-rc.1`; `--version` must match it
+  `presentations/godot/project/project.godot` (currently `0.3.0-rc.2`; `--version` must match it
   and be SemVer). It discovers the Godot editor, stages DFHack from its build outputs, includes
   notices, and writes the launcher, `SHA256SUMS.txt`, `payload-audit.json` and source-input
-  hashes under `build/release-<version>`. It needs the matching Godot export templates and the
-  pinned Microsoft redistributable. It never packages from a Dwarf Fortress installation.
+  hashes under `build/release-<version>`. It stages the runtime with `tools/stage_runtime.ps1`
+  from the DFHack build tree (`--dfhack-build`, default `external/dfhack/build/VC2022`). It needs
+  the matching Godot export templates and the pinned Microsoft redistributable.
+  For the official editor, put Godot's matching `LICENSE.txt`, `COPYRIGHT.txt` and `icon.png`
+  beside the executable, as in the Steam installation. It never
+  packages from a Dwarf Fortress installation.
 - Builder overrides: `--godot` (default `DF3D_GODOT` or Steam discovery), `--strip` (default
   `DF3D_MINGW_BIN` or `C:/msys64/mingw64/bin`, plus `strip.exe`), `--crt`,
   `--vs-redist-notice`, `--output` and `--payload-only` (skip the outer launcher). These are
   build-machine paths, not launcher runtime dependencies.
 - `smoke_package.ps1` takes `-Artifact` (required), `-DfPath` and `-SourceSave <save-directory>`.
-  DF must be closed. It extracts the executable into a path with spaces, installs the bridge
-  into a disposable copy of the local game, uses a fresh asset cache and a system-only `PATH`,
-  starts the exported viewer, and restores the bridge. `-SourceSave` also loads a copy of that
+  DF must be closed. It extracts the executable into a path with spaces, runs the package's
+  runtime against a disposable copy of the local game, uses a fresh asset cache and a
+  system-only `PATH`, starts the exported viewer, and checks the copy holds no DFHack files
+  afterwards. `-SourceSave` also loads a copy of that
   fortress and captures the GPU-rendered viewer. Logs stay under `build\package smoke <guid>`.
   This is a same-machine portability test, not a substitute for a second machine.
-- The asset audit inspects loose files and the Godot pack. Unchanged upstream DFHack UI artwork
-  is allowed by the maintainer, with notices. Extracted game assets and caches are excluded.
+- The asset audit inspects loose files and the Godot pack. The staged runtime carries no DFHack
+  UI artwork; the audit would still accept only unchanged upstream files there. Extracted game
+  assets and caches are excluded.
 - Release artifacts are unsigned. Publish the executable and its checksum. The internal
   `payload.zip` is not a standalone launcher.
 
@@ -538,8 +607,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/smoke_package.
 
 Before shipping a binary package, test the exact extracted package on a separate Windows x64
 machine or a clean account without build tools. Include a secondary-drive Steam library and paths
-containing spaces. Verify discovery, missing and unsupported game errors, bridge setup, GPU
-startup, fortress selection, loading and saving a disposable fortress, relaunch, and cleanup
+containing spaces. Verify discovery, missing and unsupported game errors, a game folder that already holds
+DFHack, GPU startup, fortress selection, loading and saving a disposable fortress, relaunch, and cleanup
 after normal and forced closes. Record the package hash, Windows and GPU details and the pinned DF
 version with the results. Local stand-in tests and headless startup do not establish
 clean-machine or GPU compatibility.
@@ -769,17 +838,25 @@ evidence is in `build/notes/vulkan-acceptance/`.
   the controller is killed. Native DF has its own nested job and a private desktop. Exit of the
   app or of native DF ends the controller and the whole session. The audio guardian gets a
   bounded chance to restore its changes during orderly cleanup. A per-run request/response
-  channel serializes setup operations, and Play replies once DF is ready.
-- Setup writes `df3d-install.json` (format 1, the installed DF3D version) last in the
-  installation transaction. Restore puts back the previous version, or removes the record from a
-  formerly unmarked installation. A malformed record fails clearly. A matching version launches;
-  a different version offers Update. Package integrity hashes, install backups and restore checks
-  are separate from version detection.
+  channel serializes setup operations, and Play replies once DF is ready. While Play is pending
+  the controller writes the startup stage it has reached to `status.json` in that channel
+  (starting DF, waiting for DF to load, starting the bridge, preparing audio) and the setup
+  window shows it. Startup errors say which stage failed. The controller claims a request by
+  renaming it and answers each request once; a locked channel file is retried.
+- A failed startup keeps a folder under `%LOCALAPPDATA%\DF3D\diagnostics` (newest five kept) and
+  names it in the error: `summary.txt` (DF3D and Windows versions, DF exit state, the exception),
+  the tails of `launcher.log` and the setup window's `ui.log`, and DF's `stderr.log`,
+  `stdout.log` and `errorlog.txt` when that attempt wrote them. `launcher.log` records each stage,
+  each distinct bridge failure and the stack trace of any unexpected controller exception.
+- Setup installs nothing. It validates the chosen game (executable build and `data/vanilla`),
+  records the acknowledgment, and launches. Whatever DFHack the game folder holds is neither
+  required nor an obstacle. Play stages `dfhooks.dll` for the session and restores it on every
+  cleanup path; a killed controller leaves it for the next launch to restore.
 - Steam suggestions are validated once before the chooser opens. Manual paths are checked when
-  chosen. Acceptance, installation and launch revalidate on disk. Acknowledgment is remembered
+  chosen. Acceptance and launch revalidate on disk. Acknowledgment is remembered
   for each installation. A failed startup cleans up native DF and leaves setup available to
-  retry. Closing during a file transaction waits for it to finish; closing during startup ends
-  the session.
+  retry. Closing while **Restore bridge files** is working waits for it to finish; closing
+  at any other time, including during startup or an unanswered request, ends the session.
 - Setup art (including the decorative dwarves) comes from the selected installation; no DF
   artwork is bundled.
 

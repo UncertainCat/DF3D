@@ -25,7 +25,7 @@ function Probe([string[]]$cmdArgs) {
 }
 
 try {
-    Enter-Df3dLane -DfPath $DfPath -Port $Port
+    Enter-Df3dLane -DfPath $DfPath -Port $Port -RuntimeExtras art
 } catch {
     Write-Host "[debug] FAIL: $($_.Exception.Message)" -ForegroundColor Red; exit 1
 }

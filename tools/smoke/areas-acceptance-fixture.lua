@@ -1,6 +1,8 @@
 -- Owned disposable clone only. Native prerequisite setup, never command effects.
 local out,mode=...
 local json=require('json')
+-- constructBuilding comes from DFHack's Lua library module, which is loaded only on demand.
+if not dfhack.buildings.constructBuilding then require('dfhack.buildings') end
 local B,U=dfhack.buildings,dfhack.units
 df.global.pause_state=true
 if not _G.df3d_areas_acceptance_prefs then

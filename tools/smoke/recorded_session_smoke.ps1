@@ -22,6 +22,8 @@ $initialDirectories = @()
 $succeeded = $false
 $backupOwned = $false
 $generatedSave = $null
+$checkpointName = "df3d-checkpoint-$suffix"
+$checkpoint = Join-Path $appSave $checkpointName
 if ($SourceSave -notmatch '^[A-Za-z0-9_-]+$') { throw 'Expected one source save directory name' }
 if ($ReuseTestSave) {
     if ($ReuseTestSave -notmatch '^df3d-gameplay-test-[a-f0-9]{12}$' -or -not (Test-Path -LiteralPath (Join-Path $appSave $ReuseTestSave))) { throw 'Expected existing disposable clone' }
@@ -32,7 +34,7 @@ New-Item -ItemType Directory -Path $out | Out-Null
 $lua = (Join-Path $PSScriptRoot 'recorded-session-fixture.lua').Replace('\', '/')
 $outLua = $out.Replace('\', '/')
 $captureBinaries = [ordered]@{
-    bridge = Join-Path $DfPath 'hack/plugins/df3d.plug.dll'
+    bridge = Get-Df3dBridgePlugin
     godot_extension = Join-Path $project 'bin/df3d_godot.dll'
     native_game = Join-Path $DfPath 'Dwarf Fortress.exe'
     replay_validator = Join-Path $repo 'build/tools/fixture_evidence.exe'
@@ -52,6 +54,8 @@ function Native([string]$Code, [string]$Stage) {
 try {
     Enter-Df3dLane -DfPath $DfPath -Port 5010
     $initialDirectories = @(Get-ChildItem -LiteralPath $appSave -Directory | ForEach-Object Name)
+    if ((Test-Path -LiteralPath $checkpoint) -or (Test-Path -LiteralPath (Join-Path $steamSave $checkpointName))) { throw 'Disposable checkpoint already exists' }
+    $env:DF3D_TEST_CHECKPOINT = $checkpointName
     if ($ReuseBackupManifest) {
         if (-not $ReuseTestSave) { throw 'Backup reuse requires an existing disposable clone' }
         $backup = Get-Content -LiteralPath $ReuseBackupManifest -Raw | ConvertFrom-Json
@@ -99,6 +103,7 @@ try {
     }
     if (-not $godot.HasExited) { throw 'Recorded session test timed out' }
     if (-not (Select-String -LiteralPath "$out/godot.log" -SimpleMatch 'RECORDED_SESSION_LIVE_PASS') -or (Select-String -LiteralPath "$out/godot.log" -Pattern 'SCRIPT ERROR|^ERROR:')) { throw "Recorded session integration failed; see $out/godot.log" }
+    if (-not (Test-Path -LiteralPath (Join-Path $checkpoint 'world.sav') -PathType Leaf)) { throw 'Disposable checkpoint missing' }
     $target = Get-Content -LiteralPath "$out/target.json" -Raw | ConvertFrom-Json
     $env:PATH = "$(if ($env:DF3D_MINGW_BIN) { $env:DF3D_MINGW_BIN } else { 'C:\msys64\mingw64\bin' });$env:PATH"
     & (Join-Path $repo 'build/tools/fixture_evidence.exe') "$out/before.df3dfix" "$out/after.df3dfix" $target.tile.x $target.tile.y $target.tile.z $target.unit_id | Tee-Object -FilePath "$out/replay.log"
@@ -111,6 +116,9 @@ try {
     if ($backup) {
         if (Test-Path -LiteralPath "$out/lifecycle.json") {
             $lifecycle = Get-Content -LiteralPath "$out/lifecycle.json" -Raw | ConvertFrom-Json
+            if ($lifecycle.checkpoint -ceq $checkpointName -and $checkpointName -notin $initialDirectories) {
+                $backup.AllowedDirectories += $checkpointName
+            }
             $savedPath = [IO.Path]::GetFullPath([string]$lifecycle.return_save)
             $savedName = [IO.Path]::GetFileName($savedPath)
             $sameClone = $savedPath -eq [IO.Path]::GetFullPath($clone)
@@ -136,7 +144,7 @@ try {
         Set-Content -LiteralPath "$out/backup-removed.ok" -Value 'Verified-unchanged; backup copy removed'
     }
     if ($succeeded -and $savesVerified -and -not $KeepClone -and -not $ReuseTestSave) {
-        foreach ($testSave in @($clone, $generatedSave)) {
+        foreach ($testSave in @($clone, $generatedSave, $checkpoint)) {
             if ($testSave -and [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($testSave)) -eq [IO.Path]::GetFullPath($appSave) -and (Test-Path -LiteralPath $testSave)) {
                 Remove-Item -LiteralPath $testSave -Recurse -Force -Confirm:$false
                 Add-Content -LiteralPath "$out/test-saves-removed.txt" -Value $testSave

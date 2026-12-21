@@ -14,6 +14,9 @@ end
 -- they have no verified material-ordering service. Track requires its complete
 -- semantic services and uses the two narrowly approved stable-route/fresh-cost
 -- exceptions documented in AGENT_INSTRUCTIONS.md.
+-- getFiltersByType and constructBuilding come from DFHack's Lua library module, which is loaded
+-- only on demand. Load it here: no other tool is guaranteed to have done so first.
+if not dfhack.buildings.getFiltersByType then require('dfhack.buildings') end
 local B=dfhack.buildings
 local function fail(message) return {ok=false,message=message} end
 -- Native Pressure Plate examples are selected from raw facts, never buildreq.

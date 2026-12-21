@@ -30,11 +30,6 @@ try {
     }
     Write-Host "SETUP_UI_PASS: $out"
 } finally {
-    [Reflection.Assembly]::LoadFrom($exe) | Out-Null
-    $backups = Join-Path $env:LOCALAPPDATA 'DF3D\backups'
-    if (Test-Path -LiteralPath $backups) {
-        Get-ChildItem -LiteralPath $backups -Filter transaction.json -Recurse | ForEach-Object { [DF3D.Release.Package]::Restore($_.FullName) }
-    }
     $env:LOCALAPPDATA = $oldLocal
     $env:APPDATA = $oldRoaming
 }

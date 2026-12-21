@@ -38,7 +38,7 @@ function Invoke-Lua([string]$Script,[string]$Arguments) {
 }
 try {
  Enter-Df3dLane -DfPath $DfPath -Port 5010;$entered=$true
- Get-FileHash "$DfPath/hack/plugins/df3d.plug.dll","$repo/presentations/godot/project/bin/df3d_godot.dll",$PSCommandPath | ConvertTo-Json | Set-Content "$out/inputs.json"
+ Get-FileHash (Get-Df3dBridgePlugin),"$repo/presentations/godot/project/bin/df3d_godot.dll",$PSCommandPath | ConvertTo-Json | Set-Content "$out/inputs.json"
  Set-DfPrefs;Install-DfMenuStartup -DfPath $DfPath
  Start-Df3d -DfPath $DfPath | Out-Null
  & "$repo/build/tools/session_client.exe" load $clone *> "$out/load.log"

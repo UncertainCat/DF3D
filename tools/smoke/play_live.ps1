@@ -43,13 +43,9 @@ if (-not (Test-Path (Join-Path $projectDir "bin\df3d_godot.dll"))) { Write-Host 
 Write-Host "[play] Dwarf Fortress: $DfPath"
 Write-Host "[play] Godot: $GodotExe"
 if ($CheckInstall) {
-    foreach ($file in @('dfhooks.dll', 'hack\plugins\df3d.plug.dll', 'hack\dfhack-run.exe')) {
-        if (-not (Test-Path -LiteralPath (Join-Path $DfPath $file) -PathType Leaf)) {
-            Write-Host "[play] FAIL: missing $file. Build/install the pinned bridge with tools/build_bridge.ps1." -ForegroundColor Red
-            exit 1
-        }
-    }
-    Write-Host '[play] INSTALL_PATHS_PASS: executables, extension and bridge files found. This does not verify versions, DLL loading or a live connection.'
+    try { Write-Host "[play] DF3D runtime: $(Get-Df3dRuntime)" }
+    catch { Write-Host "[play] FAIL: $($_.Exception.Message)" -ForegroundColor Red; exit 1 }
+    Write-Host '[play] INSTALL_PATHS_PASS: executables, extension and staged runtime found. This does not verify versions, DLL loading or a live connection.'
     exit 0
 }
 

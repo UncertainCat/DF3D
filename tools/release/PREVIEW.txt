@@ -10,21 +10,25 @@ Game artwork and audio are read from your own installation at runtime.
 
 Material lookup is faster in the tested fortress; larger or unusual searches can still take time.
 
-Run DF3D-0.3.0-rc.1-windows-x64.exe, select the game installation, and follow setup.
+Run DF3D-0.3.0-rc.2-windows-x64.exe, select the game installation, and follow setup.
 Godot, the native extension and required runtimes are included; no build tools
 or separate Godot installation are needed. A Steam library is detected automatically;
 Browse or DF3D_DF_PATH can select another installation.
-This package includes a modified DFHack and matching DF3D bridge. It is not
-an official DFHack or Dwarf Fortress release. Setup preserves replaced files.
-Do not run setup while Dwarf Fortress is running.
+This package includes a modified DFHack core and matching DF3D bridge. It is not
+an official DFHack or Dwarf Fortress release. Nothing is installed into the game
+folder: DF3D runs its own copy for the session, and a DFHack you already have is
+left alone. For the session DF3D replaces dfhooks.dll in the game folder and puts
+your file back when it exits, or the next time it starts if it was closed by force.
 
+Use Settings > Save game > Save checkpoint to create a new manual checkpoint.
+Choose a new name. Existing checkpoints cannot be overwritten.
 Settings > Exit game closes DF3D and its Dwarf Fortress session after confirmation.
 Save before exiting: exit does not save automatically. Exit waits while a known
 save is pending. The launcher starts its own DF instance; close any independently
 running DF before Play. Viewer/launcher failure also cleans up the owned session.
 Keep your own save backup outside the game's save directory.
 
-This candidate adds native-backed management workflows for Zones and Locations,
+This candidate includes native-backed management workflows for Zones and Locations,
 building controls and workshop jobs, editable Work orders and conditions,
 Residents (including Pets/Livestock, Other and Dead/Missing), Labor and Work
 Details, Stocks, Tasks, Places, Nobles and administrators, Objects and Justice.
@@ -38,16 +42,11 @@ of a statue job after material/artwork edits. These checks do not establish
 parity for every job, item, portrait or viewport combination. All 417 known or
 trainable species in the recorded world resolve artwork; native render
 comparisons cover the eight layered species and 45 original list entries.
-Future modded species remain unqualified. Four native bug fixes are
-maintainer-approved: capping Work-order quantities at 32,767 instead of native
-overflow; immediately resizing Justice witness lists; consistently including
-"Prepared by" in Justice report bylines; and using the displayed Hunter
-ammunition picker's offset for scrollbar clicks. The current runtime passed all
-244 offline integration checks. Package verification covers relocated extraction,
-install/restore, isolated-profile startup and disposable fortress loading with
-visible gameplay and preserved source saves. See ENGINEERING.md for retained
-limitations and the native bug register. Separate-machine compatibility remains
-unverified.
+Future modded species remain unqualified. This update batches management reads, reports
+uncertain edits without silently replaying them, and isolates the bundled
+runtime from the player's own DFHack configuration and startup scripts.
+See ENGINEERING.md for retained limitations and the native bug register.
+Separate-machine compatibility remains unverified.
 
 Pause on new starts off in each fortress session and remembers explicit toggles;
 this simplification is maintainer-approved. Track uses fresh material distances
@@ -55,11 +54,10 @@ and stable first previews; stair previews keep all span errors visible, and
 raised spikes use their correct installed art. Small panel spacing differences
 and known Godot rendering/shutdown diagnostics remain.
 
-The included viewer and bridge must be updated together: management protocol260
+The included viewer and bridge must be updated together: management protocol 262
 is incompatible with older peers. The supported DF version remains unchanged.
 
 DF3D is MIT licensed; see notices/DF3D-LICENSE.txt.
 Third-party licenses are in notices/. The included DFHack distribution also
 contains its own license. No Dwarf Fortress executable, saves, installed mods,
-soundtrack or artwork extracted by DF3D is bundled. Upstream DFHack UI artwork
-is retained under its accompanying notices, including its Bay 12 permission notice.
+soundtrack or artwork extracted by DF3D is bundled.

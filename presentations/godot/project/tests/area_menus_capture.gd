@@ -536,6 +536,8 @@ func run() -> void:
 	host.activate(controller);controller.panel.show();controller.available=true
 	# Capture each observed zone type, including panels with no extra controls.
 	for definition in controller.zone_types:
+		# Leave a frame without a synchronous GPU readback between pixel samples.
+		await process_frame
 		var type_name: String = definition.name
 		var typed: Dictionary = bedroom.duplicate(true)
 		typed.zone_type = definition.id; typed.zone_label = definition.label
@@ -573,6 +575,7 @@ func run() -> void:
 		if root.get_texture().get_image().save_png(directory.path_join("controller_squads_"+type_name.to_lower()+".png")) != OK: quit(1); return
 		var symbol_reference: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://../../../fixtures/areas/native_zone_squads.json")).symbol_reference
 		for sample in symbol_reference.observations:
+			await process_frame
 			if not str(sample.capture).begins_with(type_name+"-"): continue
 			var facts := {"index":int(sample.index),"foreground":[],"background":[]}
 			for key in ["foreground","background"]:
@@ -594,6 +597,7 @@ func run() -> void:
 				root.get_texture().get_image().save_png(directory.path_join("controller_squad_symbol_"+type_name.to_lower()+".png"))
 		var name_reference:Dictionary=JSON.parse_string(FileAccess.get_file_as_string("res://../../../fixtures/areas/native_zone_squads.json")).name_render_reference
 		for sample in name_reference.observations:
+			await process_frame
 			if not str(sample.capture).begins_with(type_name+"-"):continue
 			var facts:Dictionary={"index":int(sample.symbol[0]),"foreground":[],"background":[]}
 			for n in 3:
@@ -609,6 +613,7 @@ func run() -> void:
 			var digest:=HashingContext.new();digest.start(HashingContext.HASH_SHA256);digest.update(crop.get_data())
 			if digest.finish().hex_encode()!=str(sample.rgb_sha256):push_error("Rendered squad name differs from native: "+str(sample.capture));quit(1);return
 		for sample in squad_hover_reference.observations:
+			await process_frame
 			if not str(sample.capture).begins_with(type_name+"-"):continue
 			var target:Button
 			for control in controller.candidates_view.squad_buttons:
@@ -644,6 +649,7 @@ func run() -> void:
 		if controller.candidates_view.squad_buttons[0].position.x!=(504 if type_name=="ArcheryRange" else 408):
 			push_error("Squad controls failed to reserve native scrollbar space");quit(1);return
 		for sample in scroll_reference.observations:
+			await process_frame
 			if not str(sample.capture).begins_with(type_name+"-"):continue
 			var action:=str(sample.capture).split("-longlist-")[1]
 			var wheel:=0;var page:=false
@@ -855,6 +861,7 @@ func run() -> void:
 	if animal_state.sort != 2 or animal_state.descending:
 		push_error("Animal header default is not Category ascending"); quit(1); return
 	for sample in animal_headers.samples:
+		await process_frame
 		animal_state.sort = int(sample.sort); animal_state.descending = bool(sample.descending)
 		animal_state.sort_directions = sample.directions.duplicate(); animal_state.changed.emit()
 		await process_frame; await RenderingServer.frame_post_draw
@@ -870,6 +877,7 @@ func run() -> void:
 	animal_state.pending = {}; animal_state.mutating = false
 	var animal_text: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://../../../fixtures/areas/native_zone_animals.json")).animal_text_pixels
 	for sample in animal_text.samples:
+		await process_frame
 		for key in ["color","alternate"]:
 			for component in 3: sample.display.name_color[key][component] = int(sample.display.name_color[key][component])
 		animal_state.rows = [{"id":int(sample.id),"entity":1,"animal_display":sample.display,"assigned":false}]
@@ -897,6 +905,7 @@ func run() -> void:
 		animal_state.rows.append({"id":int(sample.id),"entity":1,"animal_display":sample.display,"assigned":false})
 	animal_state.receipt += 1; animal_state.changed.emit()
 	for sample in animal_navigation.row_samples:
+		await process_frame
 		if int(sample.selected) == 1:
 			var key := InputEventKey.new(); key.pressed=true; key.keycode=KEY_DOWN
 			if not animal_view.feed_owner_key(key) or animal_view.owner_selected != 1:
@@ -927,6 +936,7 @@ func run() -> void:
 			push_error("Animal keyboard assignment lost identity or repeated");quit(1);return
 	var animal_portraits: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://../../../fixtures/areas/native_zone_animals.json")).animal_portrait_pixels
 	for sample in animal_portraits.samples:
+		await process_frame
 		var row: Dictionary = sample.row
 		if row.has("animal_display"):
 			for key in ["color","alternate"]:
@@ -949,6 +959,7 @@ func run() -> void:
 			push_error("Native animal portrait pixels differ: "+str(sample.picker)+"/"+str(row.id));quit(1);return
 	var animal_badges: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://../../../fixtures/areas/native_zone_animals.json")).animal_zone_badge_pixels
 	for sample in animal_badges.samples:
+		await process_frame
 		var row: Dictionary = sample.row
 		for key in ["color","alternate"]:
 			for component in 3: row.animal_display.name_color[key][component]=int(row.animal_display.name_color[key][component])
@@ -966,6 +977,7 @@ func run() -> void:
 			push_error("Native animal status pixels differ: "+str(sample.capture));quit(1);return
 	var animal_containers: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://../../../fixtures/areas/native_zone_animals.json")).animal_container_pixels
 	for sample in animal_containers.samples:
+		await process_frame
 		var row: Dictionary = sample.row
 		for key in ["material_family","occupant_entity","occupant_id"]: row.animal_container[key]=int(row.animal_container[key])
 		if row.animal_container.has("occupant"):
@@ -1002,6 +1014,7 @@ func run() -> void:
 		if world.animal_restraint_icon(invalid)!=null:push_error("Malformed restraint image accepted");quit(1);return
 	var restraints: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://../../../fixtures/areas/native_zone_animals.json")).animal_restraint_pixels
 	for sample in restraints.samples:
+		await process_frame
 		var row: Dictionary = sample.row
 		for key in ["color","alternate"]:
 			for component in 3:row.animal_display.name_color[key][component]=int(row.animal_display.name_color[key][component])
@@ -1019,6 +1032,7 @@ func run() -> void:
 		if digest.finish().hex_encode()!=str(sample.rgb_sha256):push_error("Native restraint row pixels differ: "+str(sample.capture));quit(1);return
 	var item_text: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://../../../fixtures/areas/native_zone_animals.json")).animal_item_text_pixels
 	for sample in item_text.samples:
+		await process_frame
 		animal_state.rows=[sample.row,{"id":-1,"entity":0}];animal_view.owner_selected=0 if sample.selected else 1;animal_state.changed.emit()
 		await process_frame;await RenderingServer.frame_post_draw
 		var image:=root.get_texture().get_image();image.convert(Image.FORMAT_RGB8)

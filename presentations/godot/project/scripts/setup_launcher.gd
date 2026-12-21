@@ -3,9 +3,9 @@ extends "res://scripts/setup_view.gd"
 var channel := OS.get_environment("DF3D_SETUP_CHANNEL")
 var suggestions: Array = []
 var inspections: Dictionary = {}
-var integration := "clean"
 var save_paths: Array = []
 var artwork_path := ""
+var stage_label: Label
 
 func start() -> void:
 	mock_mode = false
@@ -44,9 +44,20 @@ func request(action: String) -> Dictionary:
 		return {"ok": false, "error": "Cannot contact the launcher."}
 	file.store_string(JSON.stringify({"action": action, "path": selected}))
 	file.close()
-	DirAccess.rename_absolute(channel.path_join("request.tmp"), channel.path_join("request.json"))
+	# An unpublished request would never be answered. Publishing is not a mutation, so retry it.
+	var published := FAILED
+	for attempt in 20:
+		published = DirAccess.rename_absolute(channel.path_join("request.tmp"), channel.path_join("request.json"))
+		if published == OK: break
+		await create_timer(0.1).timeout
+	if published != OK:
+		DirAccess.remove_absolute(channel.path_join("request.tmp"))
+		operation_pending = false
+		if shield != null: shield.queue_free()
+		return {"ok": false, "error": "Cannot contact the launcher."}
 	# Installation and owned game sessions may be long-lived. Never retry a mutation.
 	while not FileAccess.file_exists(channel.path_join("response.json")):
+		show_stage()
 		await create_timer(0.1).timeout
 	var result = JSON.parse_string(FileAccess.get_file_as_string(channel.path_join("response.json")))
 	DirAccess.remove_absolute(channel.path_join("response.json"))
@@ -54,6 +65,14 @@ func request(action: String) -> Dictionary:
 	if shield != null: shield.queue_free()
 	if not result is Dictionary: return {"ok": false, "error": "Invalid launcher response."}
 	return result
+
+# The controller reports the startup stage it has reached in status.json.
+func show_stage() -> void:
+	if not is_instance_valid(stage_label): return
+	var path := channel.path_join("status.json")
+	if not FileAccess.file_exists(path): return
+	var status = JSON.parse_string(FileAccess.get_file_as_string(path))
+	if status is Dictionary and status.get("stage", "") != "": stage_label.text = status.stage
 
 func choose() -> void:
 	screen("choose", "Choose Dwarf Fortress installation", false)
@@ -100,12 +119,9 @@ func target(path: String) -> void:
 	for candidate in choices: choices[candidate].set_pressed_no_signal(candidate == path)
 	if not result.get("ok", false):
 		accepted = false
-		installed = false
 		notice.text = result.get("error", "Unsupported installation.")
 		notice.add_theme_color_override("font_color", Color("ff6666"))
 		return
-	integration = result.get("state", "clean")
-	installed = integration == "current"
 	accepted = result.get("accepted", false)
 	save_paths = result.get("saves", [selected.path_join("save")])
 	if not choices.has(path):
@@ -122,8 +138,7 @@ func proceed() -> void:
 			return
 		artwork_path = selected
 	if not accepted: acknowledge()
-	elif installed: await launch()
-	else: ready()
+	else: await launch()
 
 func save_locations() -> Array:
 	return save_paths
@@ -133,25 +148,7 @@ func accept_notice() -> void:
 	var result := await request("accept")
 	if not result.get("ok", false): failure(result); return
 	accepted = true
-	if installed: await launch()
-	else: ready()
-
-func ready() -> void:
-	scenario = 5 if integration == "update" else 0
-	super.ready()
-
-func install() -> void:
-	if not accepted or operation_pending: return
-	screen("installing", "Setting up DF3D")
-	var progress := ProgressBar.new()
-	progress.indeterminate = true
-	progress.show_percentage = false
-	body.add_child(progress)
-	var result := await request("install")
-	if not result.get("ok", false): failure(result); return
-	installed = true
-	screen("done", "DF3D is ready")
-	button(actions(), "Launch DF3D", launch)
+	await launch()
 
 func launch() -> void:
 	if operation_pending: return
@@ -160,7 +157,10 @@ func launch() -> void:
 		failure({"error": "Could not load DF3D."})
 		return
 	screen("starting", "Starting DF3D")
+	DirAccess.remove_absolute(channel.path_join("status.json"))
+	stage_label = text("Starting Dwarf Fortress...")
 	var result := await request("play")
+	stage_label = null
 	if not result.get("ok", false): failure(result); return
 	OS.set_environment("DF3D_DF_PATH", selected)
 	OS.set_environment("DF3D_RELEASE", "1")
@@ -182,7 +182,9 @@ func launch() -> void:
 		failure({"error": "Could not open DF3D."})
 
 func restore() -> void:
+	file_transaction = true
 	var result := await request("restore")
+	file_transaction = false
 	choose()
 	if not result.get("ok", false): notice.text = result.get("error", "Restore failed.")
 	else: notice.text = "Choose an installation to continue."

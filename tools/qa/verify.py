@@ -14,6 +14,8 @@ from evidence import ROOT, checks, digest, execute, source_identity, is_success,
 from diagnostics import console_summary, status_label
 
 BRIDGE_BINARY = ROOT / "external/dfhack/build/VC2022/plugins/external/df3d-plugin/Release/df3d.plug.dll"
+# The staged DF3D runtime (tools/stage_runtime.ps1): what live sessions and the package run.
+RUNTIME = ROOT / "build/df3d-runtime"
 MINGW_BIN_DEFAULT = "C:/msys64/mingw64/bin"
 RUN_DIR_FORMAT = "%Y%m%d-%H%M%S-%f"
 RUN_DIR_PATTERN = re.compile(r"^\d{8}-\d{6}-\d{6}$")
@@ -49,12 +51,13 @@ def powershell_executable(path=None):
         if found: return found
     return None
 
-def bridge_ready(identity, df_path):
+def bridge_ready(identity):
+    # Live checks run the staged runtime: its plugin must be the one built from this source.
     stamp = ROOT / "build/qa/bridge_build.json"
-    installed = Path(df_path) / "hack/plugins/df3d.plug.dll"
-    if not stamp.exists() or not BRIDGE_BINARY.is_file() or not installed.is_file(): return False
+    staged = RUNTIME / "hack/plugins/df3d.plug.dll"
+    if not stamp.exists() or not BRIDGE_BINARY.is_file() or not staged.is_file(): return False
     prior = json.loads(stamp.read_text())
-    return prior.get("source") == identity and prior.get("sha256") == digest(BRIDGE_BINARY) == digest(installed)
+    return prior.get("source") == identity and prior.get("sha256") == digest(BRIDGE_BINARY) == digest(staged)
 
 def check_environment(spec, env, output=None):
     # No interactive profiling, live-connect or capture flags leak into a check.
@@ -110,10 +113,10 @@ def optional_readiness(df_path, godot, env, allow_live=False, identity=None):
             return False
     return dict(python_lupa=imports("from lupa import LuaRuntime; LuaRuntime()"),
                 cmake_tool=bool(shutil.which("cmake", path=env.get("PATH"))),
-                installed_lua=Path(df_path, "hack/lua53.dll").is_file(),
+                installed_lua=(RUNTIME / "hack/lua53.dll").is_file(),
                 df_assets=Path(df_path, "data/vanilla").is_dir(),
                 real_renderer=bool(godot and Path(godot).is_file()), protected_live=allow_live,
-                bridge_attested=bridge_ready(identity, df_path) if identity else False,
+                bridge_attested=bridge_ready(identity) if identity else False,
                 bridge_configured=(ROOT / "external/dfhack/build/VC2022/CMakeCache.txt").is_file(),
                 recorded_mature_fixture=recorded_mature_fixture_ready(),
                 recorded_location_catalog=recorded_location_catalog_ready(),
@@ -250,7 +253,7 @@ def main():
                     stamp = ROOT / "build/qa/bridge_build.json"
                     stamp.parent.mkdir(parents=True, exist_ok=True)
                     stamp.write_text(json.dumps({"source": identity, "sha256": digest(BRIDGE_BINARY)}, indent=2))
-                    readiness["bridge_attested"] = bridge_ready(identity, args.df_path)
+                    readiness["bridge_attested"] = bridge_ready(identity)
         row["lane"] = spec["lane"]
         readiness[spec["id"]] = is_success(row["status"])
         results.append(row)
@@ -262,9 +265,9 @@ def main():
     if Path(args.godot).is_file() and any(c["kind"] == "godot" or c["lane"] in ("gpu", "live") for c in selected):
         binaries["godot"] = {args.godot: digest(args.godot)}
     if any(c["lane"] in ("bridge", "live") for c in selected):
-        paths = [BRIDGE_BINARY, Path(args.df_path) / "hack/plugins/df3d.plug.dll"]
+        paths = [BRIDGE_BINARY, RUNTIME / "hack/plugins/df3d.plug.dll"]
         binaries["bridge"] = {str(p): digest(p) for p in paths if p.is_file()}
-    lua = Path(args.df_path, "hack/lua53.dll")
+    lua = RUNTIME / "hack/lua53.dll"
     if "installed_lua" in needed and lua.is_file(): binaries["lua53"] = {str(lua.resolve()): digest(lua)}
     status = overall_status(results)
     report = {"status": status, "source": identity, "binaries": binaries, "selected": [c["id"] for c in selected],

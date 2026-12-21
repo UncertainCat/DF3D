@@ -127,7 +127,145 @@ $script:Port = 5010
 $script:DfProc = $null
 $script:StagedFiles = @()
 $script:AttachOnly = $false
+# The staged DF3D runtime (tools\stage_runtime.ps1) every session runs: the same layout the
+# Windows package carries. It lives outside the game folder. A session points DF at it with
+# DFHOOKS_LIBRARY and gives it a lane-owned configuration folder with DFHACK_CONFIG_PATH, so
+# whatever DFHack the game folder holds is neither loaded nor configured.
+$script:Runtime = $null
+$script:ConfigDir = $null
+$script:ShimStaged = $false
+$script:RepoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $script:DfVisible = $false
+
+function Get-Df3dRuntime {
+    <#
+    .SYNOPSIS
+    Path of the staged DF3D runtime: -Runtime, else DF3D_RUNTIME, else build\df3d-runtime.
+    An explicit choice that is missing fails; it is never replaced by another runtime.
+    #>
+    param([string]$Runtime)
+    if (-not $Runtime) { $Runtime = $env:DF3D_RUNTIME }
+    if (-not $Runtime) { $Runtime = Join-Path $script:RepoRoot 'build\df3d-runtime' }
+    $Runtime = [IO.Path]::GetFullPath($Runtime)
+    foreach ($needed in @('dfhooks.dll', 'hack\dfhooks_dfhack.dll', 'hack\dfhack-run.exe', 'hack\plugins\df3d.plug.dll')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Runtime $needed))) {
+            throw "DF3D runtime is not staged at $Runtime (missing $needed). Build and stage it with tools/build_bridge.ps1."
+        }
+    }
+    return $Runtime
+}
+
+function Get-Df3dBridgePlugin {
+    # The bridge plugin live sessions load, for provenance records.
+    $runtime = if ($script:Runtime) { $script:Runtime } else { Get-Df3dRuntime }
+    return (Join-Path $runtime 'hack\plugins\df3d.plug.dll')
+}
+
+function New-Df3dLaneRuntime {
+    # A lane that needs DFHack pieces the product does not ship gets a private copy of the
+    # staged runtime with exactly those added. The deviation is explicit and per lane; the
+    # staged runtime itself is never changed.
+    param([string]$Runtime, [string[]]$Extras)
+    $overlay = Join-Path $script:RepoRoot 'build\df3d-lane-runtime'
+    if (Test-Path -LiteralPath $overlay) { Remove-Item -LiteralPath $overlay -Recurse -Force -ErrorAction Stop }
+    Copy-Item -LiteralPath $Runtime -Destination $overlay -Recurse -ErrorAction Stop
+    $dfhack = Join-Path $script:RepoRoot 'external\dfhack'
+    foreach ($extra in $Extras) {
+        if ($extra -eq 'art') {
+            # DFHack's Lua UI modules load their tilesets when first required.
+            Copy-Item -LiteralPath (Join-Path $dfhack 'data\art') -Destination (Join-Path $overlay 'hack\data\art') -Recurse -ErrorAction Stop
+        } elseif ($extra -eq 'scripts') {
+            # Every DFHack script, as a full DFHack install has. DFHack loads them all at startup,
+            # so a lane that asks for this no longer runs what the product ships.
+            Copy-Item -Path (Join-Path $dfhack 'scripts\*') -Destination (Join-Path $overlay 'hack\scripts') -Recurse -Force -ErrorAction Stop
+        } elseif ($extra -like 'plugin:*') {
+            $name = $extra.Substring(7)
+            $built = Join-Path $dfhack "build\VC2022\plugins\Release\$name.plug.dll"
+            if (-not (Test-Path -LiteralPath $built)) { throw "Lane runtime extra '$extra' is not built: $built" }
+            Copy-Item -LiteralPath $built -Destination (Join-Path $overlay "hack\plugins\$name.plug.dll") -ErrorAction Stop
+        } else { throw "Unknown lane runtime extra '$extra' (expected 'art', 'scripts' or 'plugin:<name>')" }
+    }
+    Write-Host "[lane] private runtime with extras ($($Extras -join ', ')): $overlay"
+    return $overlay
+}
+
+function Add-DfLaneScript {
+    <#
+    .SYNOPSIS
+    Make one script available to this lane's DFHack as <Name>. DFHack searches the session's
+    configuration folder for scripts, so nothing is written to the runtime or the game folder.
+    -FromDfhack takes the script of that name from the DFHack source tree.
+    #>
+    param([string]$Path, [string]$Name, [switch]$FromDfhack)
+    if ($script:AttachOnly -or -not $script:ConfigDir) { throw "Scripts can only be staged in an owned lane" }
+    if ($FromDfhack) { $Path = Join-Path $script:RepoRoot ("external\dfhack\scripts\" + $Name.Replace('/', '\') + '.lua') }
+    if (-not $Name) { $Name = [IO.Path]::GetFileNameWithoutExtension($Path) }
+    $target = Join-Path $script:ConfigDir ("scripts\" + $Name.Replace('/', '\') + '.lua')
+    New-Item -ItemType Directory -Force (Split-Path $target) | Out-Null
+    Copy-Item -LiteralPath $Path -Destination $target -Force -ErrorAction Stop
+    return $target
+}
+
+function Set-DfLaneShim {
+    # DF loads dfhooks.dll from its own folder, so that one file must be the runtime's build
+    # while a session runs. It behaves like the stock shim unless DFHOOKS_LIBRARY is set. The
+    # file that was there is kept beside it (.df3d-backup) with a record of what was staged
+    # (.df3d-staged), and Restore-DfLaneShim puts it back. Every step fails loudly: a copy that
+    # did not happen must never be followed by the step that depends on it.
+    $target = Join-Path $script:DfPath 'dfhooks.dll'
+    Restore-DfLaneShim -Recover
+    $ours = Join-Path $script:Runtime 'dfhooks.dll'
+    $oursHash = (Get-FileHash -LiteralPath $ours -ErrorAction Stop).Hash
+    if ((Test-Path -LiteralPath $target) -and (Get-FileHash -LiteralPath $target -ErrorAction Stop).Hash -eq $oursHash) { return }
+    if (Test-Path -LiteralPath $target) {
+        $original = (Get-FileHash -LiteralPath $target -ErrorAction Stop).Hash
+        Copy-Item -LiteralPath $target -Destination "$target.df3d-backup" -Force -ErrorAction Stop
+        if ((Get-FileHash -LiteralPath "$target.df3d-backup" -ErrorAction Stop).Hash -ne $original) { throw "Could not keep a copy of $target; nothing was changed" }
+    }
+    Set-Content -LiteralPath "$target.df3d-staged" -Value $oursHash -Encoding ascii -ErrorAction Stop
+    Copy-Item -LiteralPath $ours -Destination $target -Force -ErrorAction Stop
+    $script:ShimStaged = $true
+}
+
+function Restore-DfLaneShim {
+    # Puts back what Set-DfLaneShim replaced, here or in a run that ended without cleanup.
+    # The kept copy is removed only once the game folder verifiably holds the original again.
+    # A file that is neither what was staged nor the original was put there by something else:
+    # it stays, and the kept copy is moved aside instead of being deleted.
+    param([switch]$Recover)
+    if (-not $script:DfPath) { return }
+    $target = Join-Path $script:DfPath 'dfhooks.dll'
+    $backup = "$target.df3d-backup"; $record = "$target.df3d-staged"
+    if (-not (Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $record)) { $script:ShimStaged = $false; return }
+    if ($Recover -and -not $script:ShimStaged) { Write-Host "[lane] WARNING: dfhooks.dll staging from an interrupted run found; restoring it" -ForegroundColor Yellow }
+    $staged = if (Test-Path -LiteralPath $record) { (Get-Content -LiteralPath $record -Raw -ErrorAction Stop).Trim() } else { '' }
+    $original = if (Test-Path -LiteralPath $backup) { (Get-FileHash -LiteralPath $backup -ErrorAction Stop).Hash } else { '' }
+    $current = if (Test-Path -LiteralPath $target) { (Get-FileHash -LiteralPath $target -ErrorAction Stop).Hash } else { '' }
+    if ($staged -and $current -eq $staged) {
+        if ($original) {
+            # DF can hold the file for a moment after it is told to stop.
+            for ($attempt = 1; ; $attempt++) {
+                try { Copy-Item -LiteralPath $backup -Destination $target -Force -ErrorAction Stop; break }
+                catch { if ($attempt -ge 10) { throw }; Start-Sleep -Milliseconds 500 }
+            }
+            if ((Get-FileHash -LiteralPath $target -ErrorAction Stop).Hash -ne $original) { throw "dfhooks.dll was not restored; the original is kept at $backup" }
+            Remove-Item -LiteralPath $backup -Force -ErrorAction Stop
+        } else {
+            for ($attempt = 1; ; $attempt++) {
+                try { Remove-Item -LiteralPath $target -Force -ErrorAction Stop; break }
+                catch { if ($attempt -ge 10) { throw }; Start-Sleep -Milliseconds 500 }
+            }
+        }
+    } elseif ($original -and $current -eq $original) {
+        Remove-Item -LiteralPath $backup -Force -ErrorAction Stop
+    } elseif ($original) {
+        $aside = "$backup.$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+        Move-Item -LiteralPath $backup -Destination $aside -Force -ErrorAction Stop
+        Write-Host "[lane] WARNING: dfhooks.dll was replaced by something else since it was staged; keeping the current file and the earlier original at $aside" -ForegroundColor Yellow
+    }
+    if (Test-Path -LiteralPath $record) { Remove-Item -LiteralPath $record -Force -ErrorAction Stop }
+    $script:ShimStaged = $false
+}
 
 function Enter-Df3dLane {
     <#
@@ -135,10 +273,11 @@ function Enter-Df3dLane {
     Acquire the single-lane mutex and refuse to proceed if another DF
     instance is already running. Call once at the top of a lane.
     #>
-    param([string]$DfPath, [int]$Port = 5010, [switch]$AttachOnly)
+    param([string]$DfPath, [int]$Port = 5010, [switch]$AttachOnly, [string]$Runtime, [string[]]$RuntimeExtras)
     $script:AttachOnly = [bool]$AttachOnly
     $script:DfPath = $DfPath
-    $script:DfhackRun = Join-Path $DfPath "hack\dfhack-run.exe"
+    $script:Runtime = Get-Df3dRuntime $Runtime
+    $script:DfhackRun = Join-Path $script:Runtime "hack\dfhack-run.exe"
     $script:PrefsFile = Join-Path $DfPath "prefs\init.txt"
     $script:Port = $Port
 
@@ -155,6 +294,22 @@ function Enter-Df3dLane {
         $pids = ($existing | ForEach-Object { $_.Id }) -join ', '
         throw "Dwarf Fortress is already running (pid $pids). DF3D never stops a Dwarf Fortress it did not start; close it (or let its session finish) and retry."
     }
+    if (-not $AttachOnly) {
+        try {
+            if ($RuntimeExtras) {
+                $script:Runtime = New-Df3dLaneRuntime -Runtime $script:Runtime -Extras $RuntimeExtras
+                $script:DfhackRun = Join-Path $script:Runtime "hack\dfhack-run.exe"
+            }
+            # A fresh configuration folder per lane: nothing carries over between lanes.
+            $script:ConfigDir = Join-Path $script:RepoRoot 'build\df3d-lane-config'
+            if (Test-Path -LiteralPath $script:ConfigDir) { Remove-Item -LiteralPath $script:ConfigDir -Recurse -Force -ErrorAction Stop }
+            New-Item -ItemType Directory -Force (Join-Path $script:ConfigDir 'init') -ErrorAction Stop | Out-Null
+        } catch {
+            # The lane was not entered: do not leave it occupied.
+            $m.ReleaseMutex(); $script:LaneMutex = $null
+            throw
+        }
+    }
 }
 
 function Exit-Df3dLane {
@@ -168,6 +323,10 @@ function Exit-Df3dLane {
         Stop-Df3d
     } finally {
         Restore-DfPrefs
+        if (-not $script:AttachOnly) {
+            try { Restore-DfLaneShim } catch { Write-Host "[lane] WARNING: could not put back dfhooks.dll: $_" -ForegroundColor Yellow }
+            $env:DFHOOKS_LIBRARY = $null; $env:DFHACK_CONFIG_PATH = $null
+        }
         foreach ($f in $script:StagedFiles) {
             if (Test-Path $f) { Remove-Item $f -Force -ErrorAction SilentlyContinue }
         }
@@ -247,14 +406,14 @@ function Restore-DfPrefs {
 }
 
 function Remove-DfMenuStartup {
-    # Drop the enable-only startup file (ours from this run, or one left by
-    # an interrupted run). Only the exact payload is removed; customized
-    # content is left alone, matching Install-DfMenuStartup.
+    # Lanes used to stage their enable-only startup file in the game's own DFHack configuration.
+    # One left there by an interrupted lane of that kind is removed; only the exact payload,
+    # never customized content. The lane's own configuration folder is recreated per lane.
     if ($script:AttachOnly -or -not $script:DfPath) { return }
-    $initFile = Join-Path $script:DfPath "dfhack-config\init\dfhackzzz_df3d_menu.init"
-    if (-not (Test-Path -LiteralPath $initFile)) { return }
-    $content = Get-Content -LiteralPath $initFile -Raw
-    if ($content -and $content.Trim() -eq 'enable df3d') { Remove-Item -LiteralPath $initFile -Force -ErrorAction SilentlyContinue }
+    $legacy = Join-Path $script:DfPath "dfhack-config\init\dfhackzzz_df3d_menu.init"
+    if (-not (Test-Path -LiteralPath $legacy)) { return }
+    $content = Get-Content -LiteralPath $legacy -Raw
+    if ($content -and $content.Trim() -eq 'enable df3d') { Remove-Item -LiteralPath $legacy -Force -ErrorAction SilentlyContinue }
 }
 
 function Install-DfSmokeScript {
@@ -265,10 +424,9 @@ function Install-DfSmokeScript {
     #>
     param([string]$DfPath, [string]$SourceDir)
     if ($script:AttachOnly) { throw "Attach lanes cannot stage DF scripts" }
-    $initDir = Join-Path $DfPath "dfhack-config\init"
+    $initDir = Join-Path $script:ConfigDir "init"
     $initFile = Join-Path $initDir "dfhackzzz_df3d_smoke.init"
-    $dst = Join-Path $DfPath "hack\scripts\df3d-smoke.lua"
-    Copy-Item (Join-Path $SourceDir "df3d-smoke.lua") $dst -Force
+    $dst = Add-DfLaneScript -Path (Join-Path $SourceDir "df3d-smoke.lua")
     New-Item -ItemType Directory -Force $initDir | Out-Null
     Set-Content $initFile "enable df3d`ndf3d-smoke" -Encoding ascii
     $script:StagedFiles += @($initFile, $dst)
@@ -278,13 +436,8 @@ function Install-DfMenuStartup {
     # Interactive startup enables the bridge without selecting or loading a save.
     param([string]$DfPath)
     if ($script:AttachOnly) { throw "Attach lanes cannot stage DF scripts" }
-    $initDir = Join-Path $DfPath "dfhack-config\init"
+    $initDir = Join-Path $script:ConfigDir "init"
     $initFile = Join-Path $initDir "dfhackzzz_df3d_menu.init"
-    # A force-closed launcher can leave its enable-only file behind. Reclaim
-    # that exact payload, but preserve any unexpected/customized content.
-    if ((Test-Path -LiteralPath $initFile) -and (Get-Content -LiteralPath $initFile -Raw).Trim() -ne 'enable df3d') {
-        throw "Existing menu startup file has unexpected content: $initFile"
-    }
     New-Item -ItemType Directory -Force $initDir | Out-Null
     Set-Content -LiteralPath $initFile 'enable df3d' -Encoding ascii
     $script:StagedFiles += $initFile
@@ -303,6 +456,9 @@ function Start-Df3d {
     $exe = Join-Path $DfPath "Dwarf Fortress.exe"
     $env:DFHACK_DISABLE_CONSOLE = "1"
     $env:DFHACK_PORT = "$($script:Port)"
+    $env:DFHOOKS_LIBRARY = Join-Path $script:Runtime "hack\dfhooks_dfhack.dll"
+    $env:DFHACK_CONFIG_PATH = $script:ConfigDir
+    Set-DfLaneShim
     $desktop = if ($Visible) { $null } else { "df3d_hidden" }
     if ($OwnedLauncher) { Write-Host "[lane] launching Dwarf Fortress through the packaged owned-session launcher" }
     elseif ($Visible) { Write-Host "[lane] launching Dwarf Fortress (visible, windowed; do not interact)" }
@@ -630,8 +786,8 @@ function Restart-Df3dFortress {
         }
         $proc = $script:DfProc; $proc.Refresh(); $result.PreviousPid=$proc.Id
         if ($proc.HasExited) { $result.Reason='Owned process already exited'; return $result }
-        $menu = Join-Path $script:DfPath 'dfhack-config\init\dfhackzzz_df3d_menu.init'
-        $smoke = Join-Path $script:DfPath 'dfhack-config\init\dfhackzzz_df3d_smoke.init'
+        $menu = Join-Path $script:ConfigDir 'init\dfhackzzz_df3d_menu.init'
+        $smoke = Join-Path $script:ConfigDir 'init\dfhackzzz_df3d_smoke.init'
         if ($script:StagedFiles.Count -ne 1 -or $script:StagedFiles[0] -ne $menu -or
             -not (Test-Path -LiteralPath $menu) -or (Get-Content -LiteralPath $menu -Raw).Trim() -ne 'enable df3d' -or
             (Test-Path -LiteralPath $smoke)) {
@@ -735,4 +891,4 @@ function Restart-Df3dFortress {
     }
 }
 
-Export-ModuleMember -Function Enter-Df3dLane, Exit-Df3dLane, Set-DfPrefs, Restore-DfPrefs, Install-DfSmokeScript, Install-DfMenuStartup, Start-Df3d, Start-ContainedProcess, Invoke-Dfhack, Invoke-DfhackRaw, Wait-DfFort, Stop-Df3d, Restart-Df3dFortress, ConvertFrom-Df3dSessionStatus, Test-Df3dReloadIdentity
+Export-ModuleMember -Function Get-Df3dRuntime, Get-Df3dBridgePlugin, Add-DfLaneScript, Enter-Df3dLane, Exit-Df3dLane, Set-DfPrefs, Restore-DfPrefs, Install-DfSmokeScript, Install-DfMenuStartup, Start-Df3d, Start-ContainedProcess, Invoke-Dfhack, Invoke-DfhackRaw, Wait-DfFort, Stop-Df3d, Restart-Df3dFortress, ConvertFrom-Df3dSessionStatus, Test-Df3dReloadIdentity

@@ -26,7 +26,7 @@ var _ui: Node
 var _interaction: Node3D
 var _release_close: Node
 var _debug_visible := false
-var _session_controls: CanvasLayer
+var _session_controls: VBoxContainer
 var _fortress_hud: CanvasLayer
 var _fixture := OS.get_environment("DF3D_FIXTURE")
 var _requested_top_z := -1

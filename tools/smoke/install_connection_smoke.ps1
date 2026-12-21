@@ -23,7 +23,7 @@ try {
     # Exercise runtime loading without the developer's compiler DLLs on PATH.
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
     $hashes = [ordered]@{}
-    foreach ($file in @((Join-Path $DfPath 'Dwarf Fortress.exe'), (Join-Path $DfPath 'hack\plugins\df3d.plug.dll'), $GodotExe, (Join-Path $project 'bin\df3d_godot.dll'))) {
+    foreach ($file in @((Join-Path $DfPath 'Dwarf Fortress.exe'), (Get-Df3dBridgePlugin), $GodotExe, (Join-Path $project 'bin\df3d_godot.dll'))) {
         $hashes[$file] = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
     }
     $hashes | ConvertTo-Json | Set-Content -LiteralPath "$out\binaries.json"

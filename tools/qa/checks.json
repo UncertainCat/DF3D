@@ -903,7 +903,7 @@
       "kind": "native",
       "executable": "build/tools/management_lua_contract_tests.exe",
       "arguments": [
-        "{df_path}/hack/lua53.dll"
+        "{root}/build/df3d-runtime/hack/lua53.dll"
       ],
       "completion": "^MANAGEMENT_LUA_CONTRACT_PASS$",
       "timeout": 20,
@@ -911,7 +911,7 @@
         "root_build",
         "installed_lua"
       ],
-      "notes": "Loads installed Lua library only; never starts or attaches to DF."
+      "notes": "Loads the staged runtime's Lua library only; never starts or attaches to DF."
     },
     {
       "id": "interaction_fixture",
@@ -1452,9 +1452,6 @@
       "lane": "bridge",
       "kind": "powershell",
       "script": "tools/build_bridge.ps1",
-      "arguments": [
-        "-SkipInstall"
-      ],
       "completion": "\\[build\\] done",
       "timeout": 1800,
       "prerequisites": [
@@ -1518,6 +1515,25 @@
       "completion": "Save isolation tests: PASS",
       "timeout": 300,
       "prerequisites": []
+    },
+    {
+      "id": "management_read_live",
+      "lane": "live",
+      "kind": "powershell",
+      "script": "tools/smoke/management_read_smoke.ps1",
+      "completion": "MANAGEMENT_READ_PASS",
+      "timeout": 900,
+      "prerequisites": [
+        "root_build",
+        "extension_build",
+        "df_assets",
+        "protected_live",
+        "bridge_attested"
+      ],
+      "covers": [
+        "presentations/godot/project/tests/management_read_live.gd"
+      ],
+      "notes": "Loads a disposable fortress copy on the staged runtime and sends the first read of each management domain through the viewer's action service; never saves."
     },
     {
       "id": "install_connection_smoke",

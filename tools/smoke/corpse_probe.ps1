@@ -24,8 +24,8 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot "Df3dLane.psm1") -Force
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 if ($Out -eq "") { $Out = Join-Path $repo "build\corpse_probe.log" }
-$dfhackRun = Join-Path $DfPath "hack\dfhack-run.exe"
-$probeDst = Join-Path $DfPath "hack\scripts\df3d-corpse-probe.lua"
+$dfhackRun = Join-Path (Get-Df3dRuntime) "hack\dfhack-run.exe"
+$probeDst = $null
 
 function Fail($msg) { Write-Host "[probe] FAIL: $msg" -ForegroundColor Red; Exit-Df3dLane; exit 1 }
 
@@ -37,12 +37,12 @@ function Capture([string[]]$cmdArgs) {
     return $r
 }
 
-foreach ($p in @($dfhackRun, (Join-Path $DfPath "hack\plugins\df3d.plug.dll"))) {
+foreach ($p in @($dfhackRun, (Get-Df3dBridgePlugin))) {
     if (-not (Test-Path $p)) { Write-Host "[probe] FAIL: missing $p" -ForegroundColor Red; exit 1 }
 }
 
 try {
-    Enter-Df3dLane -DfPath $DfPath -Port $Port
+    Enter-Df3dLane -DfPath $DfPath -Port $Port -RuntimeExtras art
 } catch {
     Write-Host "[probe] FAIL: $($_.Exception.Message)" -ForegroundColor Red; exit 1
 }
@@ -50,7 +50,7 @@ try {
 try {
     Set-DfPrefs
     Install-DfSmokeScript -DfPath $DfPath -SourceDir $PSScriptRoot
-    Copy-Item (Join-Path $PSScriptRoot "df3d-corpse-probe.lua") $probeDst -Force
+    $probeDst = Add-DfLaneScript -Path (Join-Path $PSScriptRoot "df3d-corpse-probe.lua")
     $dfProc = Start-Df3d -DfPath $DfPath -Visible:$Visible
     $boot = Wait-DfFort -TimeoutSec $BootTimeoutSec
     if ($boot -eq 'exited' -and -not $Visible) {
@@ -123,7 +123,7 @@ try {
     Capture @("df3d", "status") | Out-Null
     Write-Host "[probe] output: $Out"
 } finally {
-    if (Test-Path $probeDst) { Remove-Item $probeDst -Force -ErrorAction SilentlyContinue }
+    if ($probeDst -and (Test-Path $probeDst)) { Remove-Item $probeDst -Force -ErrorAction SilentlyContinue }
     Exit-Df3dLane
 }
 Write-Host "[probe] PASS" -ForegroundColor Green

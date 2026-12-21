@@ -9,9 +9,9 @@ import subprocess
 import urllib.request
 import xml.etree.ElementTree as ET
 
-VERSION = (14, 51, 36247, 0)
+VERSION = (14, 52, 37029, 0)
 URL = "https://aka.ms/vc14/vc_redist.x64.exe"
-SHA256 = "843068991daaa1f73ad9f6239bce4d0f6a07a51f18c37ea2a867e9beca71295c"
+SHA256 = "9c02c9ed120f671b900e6b9471d890e3b2414117a7e53f4ae2e855466fa2b7c9"
 
 
 def file_version(path: Path) -> tuple[int, int, int, int]:
@@ -67,7 +67,7 @@ def prepare(directory: Path) -> Path:
     unpacked.mkdir(exist_ok=True)
     subprocess.run(["expand.exe", "-F:*", str(cabinets[1] / payload.attrib["SourcePath"]), str(unpacked)],
                    check=True, stdout=subprocess.DEVNULL)
-    target = directory / "crt-14.51.36247"
+    target = directory / ("crt-" + ".".join(str(part) for part in VERSION[:3]))
     target.mkdir(exist_ok=True)
     for source in unpacked.glob("*.dll_amd64"):
         shutil.copy2(source, target / source.name.removesuffix("_amd64"))

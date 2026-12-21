@@ -11,6 +11,7 @@ $repo=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $testRoot=Join-Path $repo ('build/fortress-restart-test-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $testRoot | Out-Null
 $oldTestRoot=$env:DF3D_RESTART_TEST_ROOT
+$oldRuntime=$env:DF3D_RUNTIME
 $source=@'
 using System;
 using System.IO;
@@ -151,6 +152,10 @@ try {
         Set-Content "$dir/save/clone name/world.sav" 'original save'
         Set-Content "$dir/prefs/init.txt" '[SOUND:YES][WINDOWED:NO][MASTER_VOLUME:100]'
         $env:DF3D_RESTART_TEST_ROOT=$dir
+        # Stand-in staged runtime: the lane stages its shim and keeps its own configuration.
+        New-Item -ItemType Directory -Force "$dir/runtime/hack/plugins" | Out-Null
+        foreach($name in 'dfhooks.dll','hack/dfhooks_dfhack.dll','hack/dfhack-run.exe','hack/plugins/df3d.plug.dll'){Set-Content "$dir/runtime/$name" 'stand-in'}
+        $env:DF3D_RUNTIME="$dir/runtime"
         & $lane { param($d) $script:TestRoot=$d } $dir
         $entered=$false;$prior=$null
         try {
@@ -161,7 +166,8 @@ try {
             if ($case -ne 'no-process') { $prior=& $lane { Start-Df3d -DfPath $script:DfPath -Visible } }
             if ($case -eq 'attach') { & $lane { $script:AttachOnly=$true } }
             if ($case -eq 'no-lock') { & $lane { $script:TestMutex=$script:LaneMutex; $script:LaneMutex=$null } }
-            if ($case -eq 'smoke') { Set-Content "$dir/dfhack-config/init/dfhackzzz_df3d_smoke.init" 'do not run' }
+            $config=& $lane { $script:ConfigDir }
+            if ($case -eq 'smoke') { Set-Content "$config/init/dfhackzzz_df3d_smoke.init" 'do not run' }
             $route=if($case.StartsWith('inprocess')){'inprocess'}else{'restart'}
             $r=Restart-Df3dFortress -Route $route -SaveId "$dir/save/clone name" -TimeoutSec 1 -SessionClient "$dir/df3d-restart-client.exe" -SaveRoots @("$dir/save") -EvidenceDir "$dir/evidence"
             $expected=if($case -in @('success','current-write','inprocess')){'ready'}elseif($case -in @('smoke','launch-throw','boot-exit','load-exit-1','load-exit-2','load-exit-3','load-exit-4','load-hang','foreign','inprocess-unknown','inprocess-rejected')){'incomplete'}else{'failed'}
@@ -195,7 +201,8 @@ try {
             if ($case -eq 'no-lock') { & $lane { $script:LaneMutex=$script:TestMutex } }
             Assert-Case ((& $lane { $null -ne $script:LaneMutex })) "$case lost mutex"
             Assert-Case (Test-Path "$dir/prefs/init.txt.df3d-backup") "$case lost prefs backup"
-            Assert-Case (Test-Path "$dir/dfhack-config/init/dfhackzzz_df3d_menu.init") "$case lost menu staging"
+            Assert-Case (Test-Path "$config/init/dfhackzzz_df3d_menu.init") "$case lost menu staging"
+            Assert-Case (@(Get-ChildItem "$dir/dfhack-config/init").Count -eq 0) "$case wrote into the game's DFHack configuration"
             Write-Output "restart case $case PASS ($([Math]::Round($r.ElapsedSec,2))s)"
         } finally {
             if ($case -eq 'no-lock') { & $lane { if (-not $script:LaneMutex) { $script:LaneMutex=$script:TestMutex } } }
@@ -208,4 +215,4 @@ try {
         }
     }
     Write-Output 'fortress restart PASS'
-} finally { $env:DF3D_RESTART_TEST_ROOT=$oldTestRoot }
+} finally { $env:DF3D_RESTART_TEST_ROOT=$oldTestRoot; $env:DF3D_RUNTIME=$oldRuntime }

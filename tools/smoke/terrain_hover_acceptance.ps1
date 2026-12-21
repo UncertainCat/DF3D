@@ -19,7 +19,7 @@ New-Item -ItemType Directory -Path $out | Out-Null
 $entered=$false;$summary='failed'
 try {
  Enter-Df3dLane -DfPath $dfPath -Port 5010;$entered=$true
- Get-FileHash "$dfPath/hack/plugins/df3d.plug.dll","$repo/presentations/godot/project/tests/tile_hover_live.gd",$PSCommandPath | ConvertTo-Json | Set-Content "$out/capture-inputs.json"
+ Get-FileHash (Get-Df3dBridgePlugin),"$repo/presentations/godot/project/tests/tile_hover_live.gd",$PSCommandPath | ConvertTo-Json | Set-Content "$out/capture-inputs.json"
  Set-DfPrefs;Install-DfMenuStartup -DfPath $dfPath
  Start-Df3d -DfPath $dfPath | Out-Null
  & "$repo/build/tools/session_client.exe" load $clone *> "$out/load.log"

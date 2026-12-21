@@ -4,7 +4,7 @@ import sys
 import tempfile
 import unittest
 from evidence import checks, classify, evaluate, execute, overall_status, EXIT_CODES
-from verify import command_for
+from verify import command_for, ROOT
 
 
 class EvidenceTests(unittest.TestCase):
@@ -146,7 +146,7 @@ class EvidenceTests(unittest.TestCase):
         catalog=checks()
         spec=next(c for c in catalog if c["id"]=="management_lua_contract_tests")
         command=command_for(spec,godot="unused",df_path="C:/DF install with spaces",output=Path("unused"))
-        self.assertEqual(command[1],"C:/DF install with spaces/hack/lua53.dll")
+        self.assertEqual(command[1],str(ROOT)+"/build/df3d-runtime/hack/lua53.dll")
         self.assertEqual(len(command),2)
         adapter=next(c for c in catalog if c["id"]=="management_contract_test")
         self.assertEqual(adapter["lane"],"core")

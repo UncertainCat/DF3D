@@ -124,10 +124,10 @@ try {
  if($BoundaryOnly -and (-not $ControllerScene -or $ControllerRestart)){throw 'BoundaryOnly requires ControllerScene without ControllerRestart'}
  if($MultiOnly -and ($BoundaryOnly -or ($Controller -and $ControllerScene) -or ($ControllerRestart -and $ControllerScene))){throw 'MultiOnly supports headless ControllerRestart or one controller mode without BoundaryOnly'}
  if($SaveId -match '[\r\n]' -or $SaveId.Contains(']==]') -or $repo.Contains(']==]')){throw 'Invalid path or save identity'}
- foreach($binary in @("$DfPath/hack/plugins/df3d.plug.dll","$repo/presentations/godot/project/bin/df3d_godot.dll","$repo/build/tools/session_client.exe")) {
+ foreach($binary in @((Get-Df3dBridgePlugin),"$repo/presentations/godot/project/bin/df3d_godot.dll","$repo/build/tools/session_client.exe")) {
   if(-not (Test-Path -LiteralPath $binary)){throw "INCOMPLETE missing binary $binary"}
  }
- Get-FileHash -Algorithm SHA256 "$DfPath/hack/plugins/df3d.plug.dll","$repo/presentations/godot/project/bin/df3d_godot.dll" | Format-List | Out-File "$out/binaries.log"
+ Get-FileHash -Algorithm SHA256 (Get-Df3dBridgePlugin),"$repo/presentations/godot/project/bin/df3d_godot.dll" | Format-List | Out-File "$out/binaries.log"
  Write-Lf "$out/save-id.txt" $SaveId
  Write-Lf "$out/df-path.txt" $DfPath
  if($MultiOnly){Copy-Item -LiteralPath "$PSScriptRoot/areas-multi-reference.json" -Destination "$out/multi-reference.json"; Copy-Item -LiteralPath "$PSScriptRoot/areas-multi-tiles-reference.json" -Destination "$out/multi-tiles-reference.json"}

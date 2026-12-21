@@ -46,7 +46,7 @@ if($SubmissionProbe -and ($Profiling -ne 'deep' -or $Test -ne 'deep_profile_live
 $vars['DF3D_PROFILE_OUT']="$repo/build/$OutputName"
 $vars['DF3D_PERF_NO_RENDER_READBACK']='1'
 try {
- Enter-Df3dLane -DfPath $dfPath -Port 5010
+ Enter-Df3dLane -DfPath $dfPath -Port 5010 -RuntimeExtras art,scripts
  foreach($key in $vars.Keys){$previous[$key]=[Environment]::GetEnvironmentVariable($key,'Process');[Environment]::SetEnvironmentVariable($key,$vars[$key],'Process')}
  Set-DfPrefs
  Install-DfMenuStartup -DfPath $dfPath

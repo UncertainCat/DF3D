@@ -1,6 +1,8 @@
 -- Native readback only, except explicit fixture cleanup/pause; no DF3D commands.
 local out,index=...
 local json=require('json')
+-- getFiltersByType comes from DFHack's Lua library module, which is loaded only on demand.
+if not dfhack.buildings.getFiltersByType then require('dfhack.buildings') end
 local state=df3d_construction_acceptance
 if index=='pause' then df.global.pause_state=true;print('SEMANTIC_PASS paused');return end
 if index=='final' then assert(df.global.pause_state,'DF not paused');if state then assert(df.global.d_init.feature.autosave==df.d_init_autosave.NONE) end;print('SEMANTIC_PASS final paused');return end

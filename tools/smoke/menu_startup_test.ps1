@@ -12,12 +12,15 @@ if (-not $resolved.StartsWith($buildRoot, [StringComparison]::OrdinalIgnoreCase)
 $savedSteamRoot = $env:DF3D_STEAM_ROOT
 $savedDfPath = $env:DF3D_DF_PATH
 $savedGodot = $env:DF3D_GODOT
+$savedRuntime = $env:DF3D_RUNTIME
+# The stand-in DF3D runtime lives outside the stand-in game folder, as the real one does.
+$runtime = Join-Path $testRoot 'DF3D runtime'
 try {
-New-Item -ItemType Directory -Force "$dir\hack", "$dir\prefs", "$dir\dfhack-config\init" | Out-Null
+New-Item -ItemType Directory -Force "$dir\prefs", "$dir\dfhack-config\init" | Out-Null
 Set-Content "$dir\prefs\init.txt" '[SOUND:YES][WINDOWED:NO][MASTER_VOLUME:100]'
 Set-Content "$dir\dfhack-config\init\sentinel.init" 'preserve'
-# Simulate a prior force-closed launcher; the exact owned file is recoverable.
-Set-Content "$dir\dfhack-config\init\dfhackzzz_df3d_menu.init" 'enable df3d'
+# The player's own DFHack shim and configuration: a session must leave both as they were.
+Set-Content "$dir\dfhooks.dll" 'player shim'
 $source = @'
 using System;
 using System.IO;
@@ -36,17 +39,18 @@ class Mock {
    return;
   }
   if(exe=="viewer") {
-   string init=File.ReadAllText(Path.Combine(root,"dfhack-config","init","dfhackzzz_df3d_menu.init")).Trim();
+   string init=File.ReadAllText(Path.Combine(Environment.GetEnvironmentVariable("DFHACK_CONFIG_PATH"),"init","dfhackzzz_df3d_menu.init")).Trim();
    File.WriteAllText(Path.Combine(root,"viewer.txt"),init);
    Thread.Sleep(500); return;
   }
+  // What the game process was given: the shim in its folder and the library it was pointed at.
+  File.WriteAllText(Path.Combine(root,"session.txt"),File.ReadAllText(Path.Combine(root,"dfhooks.dll")).Trim()+"|"+Environment.GetEnvironmentVariable("DFHOOKS_LIBRARY"));
   File.WriteAllText(Path.Combine(root,"df.pid"),Process.GetCurrentProcess().Id.ToString());
   Thread.Sleep(300000);
  }
 }
 '@
 Add-Type -TypeDefinition $source -OutputAssembly "$dir\Dwarf Fortress.exe" -OutputType ConsoleApplication
-Copy-Item "$dir\Dwarf Fortress.exe" "$dir\hack\dfhack-run.exe"
 Copy-Item "$dir\Dwarf Fortress.exe" "$dir\viewer.exe"
 $env:MENU_STARTUP_TEST_ROOT = $dir
 } catch { if (Test-Path -LiteralPath $resolved) { Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction SilentlyContinue }; throw }
@@ -60,11 +64,14 @@ try {
     $env:DF3D_STEAM_ROOT = $steam
     $env:DF3D_DF_PATH = $null
     $env:DF3D_GODOT = "$dir\viewer.exe"
+    $env:DF3D_RUNTIME = $runtime
     $check = & powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\play_live.ps1" -CheckInstall
-    if ($LASTEXITCODE -eq 0 -or ($check -join "`n") -notmatch 'missing dfhooks.dll') { throw 'Preflight accepted a missing bridge' }
-    New-Item -ItemType Directory -Force "$dir\hack\plugins" | Out-Null
-    Set-Content "$dir\dfhooks.dll" 'stand-in'
-    Set-Content "$dir\hack\plugins\df3d.plug.dll" 'stand-in'
+    if ($LASTEXITCODE -eq 0 -or ($check -join "`n") -notmatch 'runtime is not staged') { throw 'Preflight accepted a missing runtime' }
+    New-Item -ItemType Directory -Force "$runtime\hack\plugins" | Out-Null
+    Set-Content "$runtime\dfhooks.dll" 'runtime shim'
+    Set-Content "$runtime\hack\dfhooks_dfhack.dll" 'stand-in'
+    Set-Content "$runtime\hack\plugins\df3d.plug.dll" 'stand-in'
+    Copy-Item "$dir\Dwarf Fortress.exe" "$runtime\hack\dfhack-run.exe"
     $check = & powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\play_live.ps1" -CheckInstall
     if ($LASTEXITCODE -ne 0 -or ($check -join "`n") -notmatch 'INSTALL_PATHS_PASS') { throw 'Preflight did not find the synthetic installation' }
     if (Test-Path "$dir\df.pid") { throw 'Preflight launched DF' }
@@ -75,14 +82,18 @@ try {
     $commands = @(Get-Content "$dir\commands.txt")
     if (@($commands | Where-Object { $_ -notin @('df3d status','die') }).Count) { throw "Unexpected auto-load/unpause command: $commands" }
     if ((Get-Content "$dir\prefs\init.txt") -ne '[SOUND:YES][WINDOWED:NO][MASTER_VOLUME:100]') { throw 'Preferences not restored' }
-    if (@(Get-ChildItem "$dir\dfhack-config\init").Count -ne 1 -or (Get-Content "$dir\dfhack-config\init\sentinel.init") -ne 'preserve') { throw 'Startup files not restored' }
+    if (@(Get-ChildItem "$dir\dfhack-config\init").Count -ne 1 -or (Get-Content "$dir\dfhack-config\init\sentinel.init") -ne 'preserve') { throw "The player's DFHack configuration was touched" }
+    if ((Get-Content "$dir\session.txt") -ne "runtime shim|$runtime\hack\dfhooks_dfhack.dll") { throw 'The game was not pointed at the staged runtime' }
+    if ((Get-Content "$dir\dfhooks.dll") -ne 'player shim' -or @(Get-ChildItem "$dir" -Filter 'dfhooks.dll.df3d-*').Count) { throw "The player's dfhooks.dll was not put back" }
+    if (Test-Path "$dir\hack") { throw 'A session installed files into the game folder' }
     $ownedId = [int](Get-Content "$dir\df.pid")
     if (Get-Process -Id $ownedId -ErrorAction SilentlyContinue) { throw 'Owned DF survived viewer exit' }
-    Write-Host 'menu startup PASS: title-only bridge, no automatic load/unpause, owned cleanup and preferences restored'
+    Write-Host 'menu startup PASS: title-only bridge on the staged runtime, no automatic load/unpause, owned cleanup, preferences and player DFHack files restored'
 } finally {
     $env:DF3D_STEAM_ROOT = $savedSteamRoot
     $env:DF3D_DF_PATH = $savedDfPath
     $env:DF3D_GODOT = $savedGodot
+    $env:DF3D_RUNTIME = $savedRuntime
     Remove-Item Env:MENU_STARTUP_TEST_ROOT -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath "$dir\df.pid") {
         # A launcher failure can leave the owned stand-in alive; it is ours to stop.

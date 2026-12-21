@@ -1,7 +1,7 @@
 -- df3d-glyph-probe: helpers for tools/smoke/classic_glyph_probe.ps1 (the
 -- classic tile and colour per item kind). Subcommands: kinds [n], pick,
 -- center <i>, cell <i>, calib. See each branch below.
--- Read-only. Staged into hack/scripts by the lane.
+-- Read-only. Staged into the lane's DFHack configuration folder.
 --@ module = false
 
 local world = df.global.world

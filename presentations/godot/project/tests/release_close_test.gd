@@ -31,6 +31,10 @@ func run():
 		assert(not controller.confirmation.visible,"Native Cancel closes the exit overlay")
 		assert(closes.is_empty(),"Cancel leaves the session running")
 		controller.request_close()
+		controller.checkpoint_pending = func(): return true
+		controller.confirm_close()
+		assert(closes.is_empty() and not controller.prompt.accepts_confirmation(), "A submitted checkpoint blocks exit before the first native poll")
+		controller.checkpoint_pending = Callable()
 		if state.get("phase",0)==6:
 			click.position=Vector2(40,90)
 			controller.prompt._gui_input(click)

@@ -5,7 +5,7 @@ func start() -> void:
 	print("SETUP_TEST_START ", channel)
 	await super.start()
 	if OS.get_environment("DF3D_SETUP_REOPEN") == "1":
-		require(page == "test_launched" and accepted and installed)
+		require(page == "test_launched" and accepted)
 	else:
 		require(page == "choose" and next_button.disabled)
 		require(inspections.has(OS.get_environment("DF3D_SETUP_GAME")))
@@ -13,7 +13,7 @@ func start() -> void:
 		await target(OS.get_environment("DF3D_SETUP_GAME").path_join("missing"))
 		require(next_button.disabled)
 		await target(OS.get_environment("DF3D_SETUP_GAME"))
-		require(not next_button.disabled and not accepted and not installed)
+		require(not next_button.disabled and not accepted)
 		require(notice.text.is_empty())
 		await proceed()
 		require(page == "acknowledge" and next_button.disabled)
@@ -21,12 +21,10 @@ func start() -> void:
 		await capture("acknowledge")
 		acknowledgment.button_pressed = true
 		await accept_notice()
-		require(page == "ready" and accepted)
-		await install()
-		require(page == "done" and installed)
+		require(page == "test_launched" and accepted)
 		choose()
 		await target(OS.get_environment("DF3D_SETUP_GAME"))
-		require(installed and accepted and not next_button.disabled)
+		require(accepted and not next_button.disabled)
 		await proceed()
 		require(page == "test_launched")
 	if failed:

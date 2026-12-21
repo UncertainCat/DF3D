@@ -23,7 +23,7 @@ function Fixture([string]$Mode,[int]$UnitId=-1) {
 }
 try {
     Enter-Df3dLane -DfPath $DfPath;$entered=$true
-    Get-FileHash -Algorithm SHA256 "$DfPath/hack/plugins/df3d.plug.dll","$repo/presentations/godot/project/bin/df3d_godot.dll","$repo/build/tools/session_client.exe" | Format-List | Out-File "$out/binaries.log"
+    Get-FileHash -Algorithm SHA256 (Get-Df3dBridgePlugin),"$repo/presentations/godot/project/bin/df3d_godot.dll","$repo/build/tools/session_client.exe" | Format-List | Out-File "$out/binaries.log"
     $roots=@((Join-Path $DfPath 'save'),(Join-Path $env:APPDATA 'Bay 12 Games/Dwarf Fortress/save'))
     if ($OwnedSave) {
         if (-not $OwnedSaveManifest) { throw 'Reused owned save requires its verified SHA256 manifest' }

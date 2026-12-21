@@ -19,8 +19,8 @@ namespace DF3D.Release {
  public class PayloadFile { public string path; public string sha256; public long size; }
  public class GameVersion { public string version; public string steamBuildId; public uint peTimestamp; }
  public class Manifest { public int formatVersion; public string version; public GameVersion dwarfFortress; public string viewerExecutable; public string bridgeRoot; public List<PayloadFile> files; }
- public class InstalledVersion { public int formatVersion; public string version; }
  public class Change { public string relative; public string backup; public string beforeHash; public string installedHash; }
+ public class ShimRecord { public string installation; public string originalHash; public string stagedHash; }
  public class Transaction { public string destination; public List<Change> changes = new List<Change>(); public bool complete; }
  public static class Package {
   public static readonly string Home = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DF3D");
@@ -53,19 +53,21 @@ namespace DF3D.Release {
    if(!seen.Contains(Inside(root,m.viewerExecutable))) throw new IOException("Viewer is absent from manifest");
    return m;
   }
-  public static string Extract(string destination=null) {
+  public static string Extract(string destination=null) { Manifest verified; return Extract(destination,out verified); }
+  // Also returns the manifest it verified, so a caller need not hash the payload again.
+  public static string Extract(string destination,out Manifest verified) {
    using(var source=Assembly.GetExecutingAssembly().GetManifestResourceStream("DF3D.Payload.zip")) {
     if(source==null) throw new IOException("Embedded payload missing");
     string id=Hash(source); source.Position=0;
     string target=destination ?? Path.Combine(Home,"versions",id);
-    if(Directory.Exists(target) && File.Exists(Path.Combine(target,"manifest.json"))) { using(var zip=new ZipArchive(source,ZipArchiveMode.Read,true)) using(var entry=zip.GetEntry("manifest.json").Open()) { if(Hash(entry)!=HashFile(Path.Combine(target,"manifest.json")))throw new IOException("Cached manifest changed. Remove the affected version folder and relaunch."); } ReadManifest(target); return target; }
+    if(Directory.Exists(target) && File.Exists(Path.Combine(target,"manifest.json"))) { using(var zip=new ZipArchive(source,ZipArchiveMode.Read,true)) using(var entry=zip.GetEntry("manifest.json").Open()) { if(Hash(entry)!=HashFile(Path.Combine(target,"manifest.json")))throw new IOException("Cached manifest changed. Remove the affected version folder and relaunch."); } verified=ReadManifest(target); return target; }
     string staging=target+".extract-"+Guid.NewGuid().ToString("N"); Directory.CreateDirectory(staging);
     using(var zip=new ZipArchive(source,ZipArchiveMode.Read)) foreach(var entry in zip.Entries) {
      string p=Inside(staging,entry.FullName);
      if(entry.FullName.EndsWith("/")) { Directory.CreateDirectory(p); continue; }
      Directory.CreateDirectory(Path.GetDirectoryName(p)); entry.ExtractToFile(p,false);
     }
-    ReadManifest(staging); Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(target)));
+    verified=ReadManifest(staging); Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(target)));
     Directory.Move(staging,target); return target;
    }
   }
@@ -78,91 +80,82 @@ namespace DF3D.Release {
     f.ReadUInt16();f.ReadUInt16();return f.ReadUInt32();
    }
   }
-  public static void ValidateGame(string path,Manifest m) { InspectGame(path,m); }
-  public static string InspectGame(string path,Manifest m) {
+  // DF3D runs its own runtime from outside the game folder, so whatever DFHack the
+  // installation holds is neither required nor an obstacle. Only the game itself is checked.
+  public static void ValidateGame(string path,Manifest m) {
    if(!File.Exists(Inside(path,"Dwarf Fortress.exe")))throw new IOException("Choose Dwarf Fortress.exe.");
    if(PeTimestamp(Inside(path,"Dwarf Fortress.exe"))!=m.dwarfFortress.peTimestamp)
     throw new IOException("Unsupported DF version. Requires DF "+m.dwarfFortress.version+" (Steam build "+m.dwarfFortress.steamBuildId+").");
    if(!Directory.Exists(Path.Combine(path,"data","vanilla"))) throw new IOException("Dwarf Fortress data/vanilla folder is missing");
-   return ValidateDfhack(path,m);
   }
-  static IEnumerable<string> IntegrationFiles(string destination) {
-   // Do not follow directory links while looking for an existing runtime.
-   string hack=Inside(destination,"hack");
-   if(Directory.Exists(hack)) {
-    var pending=new Stack<string>();pending.Push(hack);
-    while(pending.Count!=0) {
-     string directory=pending.Pop();
-     if((File.GetAttributes(directory)&FileAttributes.ReparsePoint)!=0)throw new IOException("Linked DFHack folders are not supported.");
-     foreach(string file in Directory.GetFiles(directory))yield return file;
-     foreach(string child in Directory.GetDirectories(directory))pending.Push(child);
+  // DF loads dfhooks.dll from its own folder, so that one file must be DF3D's build while a
+  // session runs. It behaves like the stock shim unless DFHOOKS_LIBRARY is set. The file that
+  // was there is kept and put back afterwards, unless something else replaced ours meanwhile.
+  static string ShimFolder(string installation) {
+   string normal=Path.GetFullPath(installation).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar).ToLowerInvariant();
+   using(var bytes=new MemoryStream(System.Text.Encoding.UTF8.GetBytes(normal)))
+    return Path.Combine(Home,"shim",Hash(bytes).Substring(0,16));
+  }
+  // The kept copy is deleted only once the game folder verifiably holds the original again.
+  // A file that is neither what was staged nor the original was put there by something else:
+  // it stays, and the kept copy is set aside under its hash instead of being lost.
+  public static void RestoreShim(string installation) {
+   string folder=ShimFolder(installation),record=Path.Combine(folder,"record.json"),backup=Path.Combine(folder,"dfhooks.dll");
+   if(!File.Exists(record))return;
+   var r=Json.Deserialize<ShimRecord>(File.ReadAllText(record));
+   string target=Inside(installation,"dfhooks.dll");
+   string current=File.Exists(target)?HashFile(target):null;
+   bool kept=r.originalHash!=null&&File.Exists(backup)&&HashFile(backup)==r.originalHash;
+   if(current==r.stagedHash) {
+    if(r.originalHash==null)File.Delete(target);
+    else if(kept) {
+     File.Copy(backup,target,true);
+     if(HashFile(target)!=r.originalHash)throw new IOException("dfhooks.dll was not restored. The original is kept at "+backup);
+     File.Delete(backup);
     }
+    // Otherwise the kept copy is gone or damaged. The runtime's shim behaves like the stock
+    // one outside a DF3D session, so it stays, and launching is not blocked over it.
+    else Program.Log("The kept copy of dfhooks.dll for "+installation+" is missing or damaged; DF3D's shim stays in place.");
+   } else if(kept) {
+    if(current==r.originalHash)File.Delete(backup);
+    else {string aside=Path.Combine(folder,"dfhooks."+r.originalHash.Substring(0,16)+".dll");if(File.Exists(aside))File.Delete(backup);else File.Move(backup,aside);}
    }
-   foreach(string file in Directory.GetFiles(destination)) {
-    string name=Path.GetFileName(file);
-    if(name.StartsWith("dfhack",StringComparison.OrdinalIgnoreCase)||name.StartsWith("dfhooks",StringComparison.OrdinalIgnoreCase))yield return file;
+   File.Delete(record);
+  }
+  // Every installation with a record, not only the one about to be played: a player who
+  // switched installations after a session without cleanup still gets the first one restored.
+  public static void RestoreAllShims() {
+   string all=Path.Combine(Home,"shim");
+   if(!Directory.Exists(all)||Process.GetProcessesByName("Dwarf Fortress").Length!=0)return;
+   foreach(string record in Directory.GetFiles(all,"record.json",SearchOption.AllDirectories)) {
+    try {
+     var r=Json.Deserialize<ShimRecord>(File.ReadAllText(record));
+     if(r!=null&&!string.IsNullOrWhiteSpace(r.installation)&&Directory.Exists(r.installation))RestoreShim(r.installation);
+    } catch(Exception ex){Program.Log("Could not put back dfhooks.dll from "+record+": "+ex);}
    }
   }
-  public const string VersionFile="df3d-install.json";
-  public static string ValidateDfhack(string destination,Manifest m) {
-   destination=Path.GetFullPath(destination);
-   string marker=Inside(destination,VersionFile);
-   if(File.Exists(marker)) {
-    try {
-     var installed=Json.Deserialize<InstalledVersion>(File.ReadAllText(marker));
-     if(installed!=null&&installed.formatVersion==1&&!string.IsNullOrWhiteSpace(installed.version))
-      return installed.version==m.version?"current":"update";
-    } catch(ArgumentException){}catch(InvalidOperationException){}
-    throw new IOException("Invalid DF3D version record. Restore bridge files, then try again.");
+  public static void StageShim(string root,Manifest m,string installation) {
+   RestoreShim(installation); // A session that ended without cleanup.
+   string ours=Inside(root,m.bridgeRoot+"/dfhooks.dll"),target=Inside(installation,"dfhooks.dll"),oursHash=HashFile(ours);
+   // A development lane keeps its own staging beside the file. Staging over it would bury
+   // the original under two layers of records.
+   if(File.Exists(target+".df3d-staged")||File.Exists(target+".df3d-backup"))
+    throw new IOException("A DF3D development session left dfhooks.dll staged in this installation. Run any DF3D lane, or restore dfhooks.dll.df3d-backup by hand, then try again.");
+   if(File.Exists(target)&&HashFile(target)==oursHash)return;
+   string folder=ShimFolder(installation),backup=Path.Combine(folder,"dfhooks.dll");Directory.CreateDirectory(folder);
+   var r=new ShimRecord{installation=Path.GetFullPath(installation),stagedHash=oursHash};
+   if(File.Exists(target)) {
+    r.originalHash=HashFile(target);File.Copy(target,backup,true);
+    if(HashFile(backup)!=r.originalHash)throw new IOException("Could not keep a copy of dfhooks.dll; nothing was changed.");
    }
-   if(!IntegrationFiles(destination).Any())return "clean";
-   throw new IOException("Unsupported DFHack installation. Uninstall DFHack, then try again.");
+   AtomicJson(Path.Combine(folder,"record.json"),r); // Recovery intent is durable before the write.
+   File.Copy(ours,target,true);
   }
   public static void RequireClosed() {
-   if(Process.GetProcessesByName("Dwarf Fortress").Length!=0) throw new IOException("Close Dwarf Fortress before installing or restoring the bridge.");
+   if(Process.GetProcessesByName("Dwarf Fortress").Length!=0) throw new IOException("Close Dwarf Fortress first.");
   }
-  public static string Install(string root,Manifest m,string destination) {
-   RequireClosed();
-   InspectGame(destination,m);
-   if(string.IsNullOrWhiteSpace(m.version))throw new IOException("Package version is missing.");
-   byte[] markerBytes=System.Text.Encoding.UTF8.GetBytes(Json.Serialize(new InstalledVersion{formatVersion=1,version=m.version}));
-   string backups=Path.Combine(Home,"backups");
-   if(Directory.Exists(backups)) foreach(string prior in Directory.GetFiles(backups,"transaction.json",SearchOption.AllDirectories)) {
-    var previous=Json.Deserialize<Transaction>(File.ReadAllText(prior));
-    if(!previous.complete && string.Equals(Path.GetFullPath(destination),previous.destination,StringComparison.OrdinalIgnoreCase))
-     throw new IOException("An interrupted setup must be restored before retrying. Use Restore bridge files and select: "+prior);
-   }
-   var transaction=new Transaction { destination=Path.GetFullPath(destination) };
-   string folder=Path.Combine(Home,"backups",DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N"));
-   string journal=Path.Combine(folder,"transaction.json");
-   foreach(var f in m.files.Where(x=>x.path.StartsWith(m.bridgeRoot.TrimEnd('/')+"/",StringComparison.Ordinal))) {
-    string relative=f.path.Substring(m.bridgeRoot.TrimEnd('/').Length+1);
-    string target=Inside(destination,relative);
-    if(File.Exists(target)&&HashFile(target).Equals(f.sha256,StringComparison.OrdinalIgnoreCase)) continue;
-    var c=new Change { relative=relative, installedHash=f.sha256 };
-    if(File.Exists(target)) { c.beforeHash=HashFile(target); c.backup=Inside(folder,"original/"+relative); Directory.CreateDirectory(Path.GetDirectoryName(c.backup)); File.Copy(target,c.backup); }
-    transaction.changes.Add(c);
-   }
-   string markerTarget=Inside(destination,VersionFile);
-   string markerHash;using(var stream=new MemoryStream(markerBytes))markerHash=Hash(stream);
-   if(!File.Exists(markerTarget)||HashFile(markerTarget)!=markerHash) {
-    var change=new Change{relative=VersionFile,installedHash=markerHash};
-    if(File.Exists(markerTarget)){change.beforeHash=HashFile(markerTarget);change.backup=Inside(folder,"original/"+VersionFile);Directory.CreateDirectory(Path.GetDirectoryName(change.backup));File.Copy(markerTarget,change.backup);}
-    transaction.changes.Add(change); // Publish the version only after all payload files succeed.
-   }
-   if(transaction.changes.Count==0) return null;
-   AtomicJson(journal,transaction); // Recovery intent is durable before the first install write.
-   try {
-    foreach(var c in transaction.changes) {
-     string target=Inside(destination,c.relative); Directory.CreateDirectory(Path.GetDirectoryName(target));
-     string temp=target+".df3d-"+Guid.NewGuid().ToString("N");
-     if(c.relative==VersionFile)File.WriteAllBytes(temp,markerBytes);
-     else File.Copy(Inside(root,m.bridgeRoot+"/"+c.relative),temp);
-     if(File.Exists(target)) File.Replace(temp,target,null); else File.Move(temp,target);
-    }
-    transaction.complete=true; AtomicJson(journal,transaction); return journal;
-   } catch { Restore(journal); throw; }
-  }
+  // Earlier DF3D versions installed their DFHack into the game folder and recorded each change
+  // in a transaction journal. Nothing is installed there now; this undoes such an installation.
   public static void Restore(string journal) {
    RequireClosed(); var t=Json.Deserialize<Transaction>(File.ReadAllText(journal));
    // Validate the whole restoration before writing anything. Never overwrite later user changes.
@@ -305,18 +298,20 @@ namespace DF3D.Release {
  }
  public sealed class Launcher : Form {
   TextBox path=new TextBox(); CheckBox acknowledge=new CheckBox();
-  int commandPort=5000; string root; Manifest manifest; Process game,audioGuard; bool playing; OwnedSession playSession; string lastJournal; bool busy;
+  int commandPort=5000; string root; Manifest manifest; Process game,audioGuard; bool playing; OwnedSession playSession; bool busy;
   string settings=Path.Combine(Package.Home,"launcher.json");
+  string runtimeHack,stagedInstallation;
   Process appProcess; OwnedSession appSession; Timer poll; string channel;
   Dictionary<string,Dictionary<string,object>> inspections=new Dictionary<string,Dictionary<string,object>>(StringComparer.OrdinalIgnoreCase);
   Dictionary<string,string> saved=new Dictionary<string,string>();
   protected override void SetVisibleCore(bool value){base.SetVisibleCore(false);}
-  public Launcher(string payload, string setupScript="res://scripts/setup_launcher.gd") {
+  public Launcher(string payload, string setupScript="res://scripts/setup_launcher.gd", Manifest verified=null) {
    OwnedSession.ContainLauncher();
-   root=payload;manifest=Package.ReadManifest(root);
+   root=payload;manifest=verified??Package.ReadManifest(root);
+   Say("DF3D "+manifest.version+" launcher started on "+Environment.OSVersion);
+   Package.RestoreAllShims();
    try {if(File.Exists(settings))saved=Package.Json.Deserialize<Dictionary<string,string>>(File.ReadAllText(settings));}catch{}
    if(saved==null)saved=new Dictionary<string,string>();
-   if(saved.ContainsKey("journal"))lastJournal=saved["journal"];
    channel=Path.Combine(Package.Home,"setup",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(channel);
    foreach(string candidate in Package.Discover().Concat(saved.ContainsKey("installation")?new[]{saved["installation"]}:new string[0]).Where(x=>!string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase)) InspectTarget(candidate);
    appSession=new OwnedSession();
@@ -332,7 +327,7 @@ namespace DF3D.Release {
   }
   Dictionary<string,object> InspectTarget(string target) {
    var result=new Dictionary<string,object>();
-   try {target=Path.GetFullPath(target);result["state"]=Package.InspectGame(target,manifest);result["ok"]=true;}
+   try {target=Path.GetFullPath(target);Package.ValidateGame(target,manifest);result["ok"]=true;}
    catch(IOException ex){result["ok"]=false;result["error"]=ex.Message;}
    catch(UnauthorizedAccessException ex){result["ok"]=false;result["error"]=ex.Message;}
    catch(ArgumentException){result["ok"]=false;result["error"]="Choose Dwarf Fortress.exe.";}
@@ -345,9 +340,16 @@ namespace DF3D.Release {
    string request=Path.Combine(channel,"request.json");
    if(busy||!File.Exists(request))return;
    busy=true;
+   // Claim the request by renaming it, so one that cannot be consumed is never answered and
+   // then run again. A locked file (a scanner, for example) is retried on the next tick.
+   string taken=request+".taken";
+   try {File.Delete(taken);File.Move(request,taken);}
+   catch(IOException){busy=false;return;}
+   catch(UnauthorizedAccessException){busy=false;return;}
    var response=new Dictionary<string,object>();
    try {
-    var r=Package.Json.Deserialize<Dictionary<string,string>>(File.ReadAllText(request));File.Delete(request);
+    var r=Package.Json.Deserialize<Dictionary<string,string>>(await Retry(()=>File.ReadAllText(taken)));
+    try{File.Delete(taken);}catch(IOException){}catch(UnauthorizedAccessException){}
     string action=r["action"];
     response["ok"]=true;
     if(action=="bootstrap") {
@@ -361,7 +363,6 @@ namespace DF3D.Release {
      var inspection=inspections.ContainsKey(target)?inspections[target]:InspectTarget(target);
      if(!(bool)inspection["ok"])throw new IOException((string)inspection["error"]);
      path.Text=target;acknowledge.Checked=saved.ContainsKey("installation")&&string.Equals(saved["installation"],target,StringComparison.OrdinalIgnoreCase)&&saved.ContainsKey("acknowledgment")&&saved["acknowledgment"]=="1";
-     response["state"]=inspection["state"];
      response["accepted"]=acknowledge.Checked;
      var saves=new List<string>{Path.Combine(target,"save")};
      string user=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"Bay 12 Games","Dwarf Fortress","save");
@@ -369,25 +370,76 @@ namespace DF3D.Release {
      response["saves"]=saves;
     } else if(action=="accept") {
      Package.ValidateGame(path.Text,manifest);acknowledge.Checked=true;SaveSettings();
-    } else if(action=="install") {
-     Check();string target=path.Text;
-     string journal=await Task.Run(()=>Package.Install(root,manifest,target));
-     if(journal!=null)lastJournal=journal;SaveSettings();InspectTarget(target);
     } else if(action=="play") {await StartGame();}
     else if(action=="abort-play") {CleanupPlay();}
     else if(action=="restore") {
+     // This controller has no visible window. A topmost invisible owner keeps the dialog
+     // above the setup window, which blocks input until the dialog closes.
+     using(var owner=new Form {TopMost=true,ShowInTaskbar=false,FormBorderStyle=FormBorderStyle.None,Opacity=0,StartPosition=FormStartPosition.CenterScreen})
      using(var picker=new OpenFileDialog {Title="Select installation backup",InitialDirectory=Path.Combine(Package.Home,"backups"),Filter="DF3D transaction|transaction.json"}) {
-      if(picker.ShowDialog()==DialogResult.OK){string journal=picker.FileName;await Task.Run(()=>Package.Restore(journal));inspections.Clear();}
+      owner.Show();owner.Activate();
+      if(picker.ShowDialog(owner)==DialogResult.OK){string journal=picker.FileName;await Task.Run(()=>Package.Restore(journal));inspections.Clear();}
      }
     } else throw new IOException("Unknown setup action");
-   } catch(Exception ex){response["ok"]=false;response["error"]=ex.Message;Say(ex.Message);}
-   finally {Package.AtomicJson(Path.Combine(channel,"response.json"),response);busy=false;}
+   } catch(Exception ex){
+    response["ok"]=false;response["error"]=ex.Message;
+    // An IOException carries a message written for the player. Anything else is unexpected: keep its trace.
+    Say(ex is IOException?ex.Message:"Unexpected setup error: "+ex);
+   }
+   try {await Retry(()=>{Package.AtomicJson(Path.Combine(channel,"response.json"),response);return true;});}
+   catch(Exception ex) {
+    // The window waits for this answer and nothing else will ever arrive. Ending the session
+    // closes it; leaving it would trap the player in a window that cannot respond.
+    Say("Could not answer the setup window; ending the session: "+ex);
+    CleanupPlay();Environment.Exit(1);
+   }
+   busy=false;
+  }
+  // File operations in the shared channel can briefly collide with the setup window or a scanner.
+  static async Task<T> Retry<T>(Func<T> operation) {
+   for(int attempt=0;;attempt++) {
+    try {return operation();}
+    catch(IOException){if(attempt==40)throw;}
+    catch(UnauthorizedAccessException){if(attempt==40)throw;}
+    await Task.Delay(50);
+   }
+  }
+  static void Tail(string source,string destination,DateTime since) {
+   if(!File.Exists(source)||File.GetLastWriteTimeUtc(source)<since)return;
+   using(var input=new FileStream(source,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+   using(var output=File.Create(destination)) {
+    if(input.Length>262144)input.Position=input.Length-262144;
+    input.CopyTo(output);
+   }
+  }
+  // Keeps what a failed startup left behind, because the next attempt overwrites DF's own logs.
+  // Never throws: the startup error it annotates must still reach the player.
+  string Diagnose(Exception error,string installation,string gameState,DateTime since) {
+   string log=Path.Combine(Package.Home,"launcher.log");
+   try {
+    string all=Path.Combine(Package.Home,"diagnostics");
+    string folder=Path.Combine(all,DateTime.UtcNow.ToString("yyyyMMdd-HHmmss"));Directory.CreateDirectory(folder);
+    File.WriteAllLines(Path.Combine(folder,"summary.txt"),new[]{
+     "time (UTC): "+DateTime.UtcNow.ToString("o"),"DF3D: "+manifest.version,"Windows: "+Environment.OSVersion+(Environment.Is64BitOperatingSystem?" x64":" x86"),
+     "Dwarf Fortress process: "+gameState,"DFHack port: "+commandPort,"error: "+error});
+    foreach(string name in new[]{"stderr.log","stdout.log","errorlog.txt"}) {
+     try{Tail(Path.Combine(installation,name),Path.Combine(folder,"df-"+name),since);}catch(IOException){}catch(UnauthorizedAccessException){}
+    }
+    try{Tail(Path.Combine(channel,"ui.log"),Path.Combine(folder,"ui.log"),DateTime.MinValue);}catch(IOException){}catch(UnauthorizedAccessException){}
+    try{Tail(log,Path.Combine(folder,"launcher.log"),DateTime.MinValue);}catch(IOException){}catch(UnauthorizedAccessException){}
+    foreach(string old in Directory.GetDirectories(all).OrderByDescending(x=>x,StringComparer.Ordinal).Skip(5)) {
+     try{Directory.Delete(old,true);}catch(IOException){}catch(UnauthorizedAccessException){}
+    }
+    return folder;
+   } catch(Exception ex){Say("Could not keep startup diagnostics: "+ex);return log;}
   }
   void Check(){if(!acknowledge.Checked)throw new IOException("Confirm that you understand DF3D is unstable first.");}
-  void SaveSettings(){saved=new Dictionary<string,string>{{"installation",Path.GetFullPath(path.Text)},{"journal",lastJournal},{"acknowledgment",acknowledge.Checked?"1":"0"}};Package.AtomicJson(settings,saved);}
-  void Say(string text){Directory.CreateDirectory(Package.Home);File.AppendAllText(Path.Combine(Package.Home,"launcher.log"),DateTime.UtcNow.ToString("o")+" "+text+Environment.NewLine);}
+  void SaveSettings(){saved=new Dictionary<string,string>{{"installation",Path.GetFullPath(path.Text)},{"acknowledgment",acknowledge.Checked?"1":"0"}};Package.AtomicJson(settings,saved);}
+  void Say(string text){Program.Log(text);}
+  // Startup stage for the setup window. Best effort: a missed update must not fail the launch.
+  void Stage(string text){Say(text);try{Package.AtomicJson(Path.Combine(channel,"status.json"),new Dictionary<string,string>{{"stage",text}});}catch(IOException){}catch(UnauthorizedAccessException){}}
   static ProcessStartInfo StartInfo(string exe,string args,string cwd){return new ProcessStartInfo(exe,args){WorkingDirectory=cwd,UseShellExecute=false};}
-  async Task<string> Command(string installation,string command){var p=StartInfo(Path.Combine(installation,"hack","dfhack-run.exe"),command,installation);p.CreateNoWindow=true;p.RedirectStandardOutput=true;p.RedirectStandardError=true;p.EnvironmentVariables["DFHACK_PORT"]=commandPort.ToString();using(var proc=Process.Start(p)){var output=proc.StandardOutput.ReadToEndAsync();var error=proc.StandardError.ReadToEndAsync();if(!await Task.Run(()=>proc.WaitForExit(4000))){proc.Kill();throw new IOException("DFHack command timed out");}string result=await output+await error;if(proc.ExitCode!=0)throw new IOException(result.Trim());return result;}}
+  async Task<string> Command(string installation,string command){var p=StartInfo(Path.Combine(runtimeHack,"dfhack-run.exe"),command,installation);p.CreateNoWindow=true;p.RedirectStandardOutput=true;p.RedirectStandardError=true;p.EnvironmentVariables["DFHACK_PORT"]=commandPort.ToString();using(var proc=Process.Start(p)){var output=proc.StandardOutput.ReadToEndAsync();var error=proc.StandardError.ReadToEndAsync();if(!await Task.Run(()=>proc.WaitForExit(4000))){proc.Kill();throw new IOException("DFHack command timed out");}string result=await output+await error;if(proc.ExitCode!=0)throw new IOException(result.Trim());return result;}}
   async Task GuardAudio(){
    string folder=Path.Combine(Package.Home,"audio",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);string statusFile=Path.Combine(folder,"status");
    string args="--guard "+appProcess.Id+" "+appProcess.StartTime.ToFileTimeUtc()+" "+game.Id+" "+game.StartTime.ToFileTimeUtc()+" \""+statusFile+"\" \""+Path.Combine(folder,"stop")+"\"";
@@ -399,53 +451,91 @@ namespace DF3D.Release {
    playing=false;
    if(playSession!=null){playSession.Dispose();playSession=null;}
    if(game!=null){game.WaitForExit(5000);game.Dispose();game=null;}
+   // DF holds the shim open while it runs. A failure here is retried by the next launch.
+   if(stagedInstallation!=null){try{Package.RestoreShim(stagedInstallation);}catch(Exception ex){Say("Could not put back dfhooks.dll: "+ex);}stagedInstallation=null;}
    if(audioGuard!=null){try{if(!audioGuard.WaitForExit(5000)){try{audioGuard.Kill();}catch(InvalidOperationException){}audioGuard.WaitForExit(5000);}}finally{audioGuard.Dispose();audioGuard=null;}}
   }
   async Task StartGame(){
    Check();string installation=Path.GetFullPath(path.Text);
-   if(Package.InspectGame(installation,manifest)!="current")throw new IOException("Set up DF3D before launching.");
+   Package.ValidateGame(installation,manifest);
    if(playSession!=null)throw new IOException("DF3D is already running.");
    Package.RequireClosed();
+   runtimeHack=Package.Inside(root,manifest.bridgeRoot+"/hack");
+   // DF3D's DFHack keeps its own configuration, so a player's DFHack settings and init scripts
+   // are neither used nor changed. The runtime's own defaults populate this folder.
+   string config=Path.Combine(Package.Home,"dfhack-config");
    commandPort=5000;
    playSession=new OwnedSession();
+   var since=DateTime.UtcNow;
    try {
     var si=StartInfo(Path.Combine(installation,"Dwarf Fortress.exe"),"",installation);
     si.EnvironmentVariables["DFHACK_DISABLE_CONSOLE"]="1";si.EnvironmentVariables["DFHACK_PORT"]="5000";
+    si.EnvironmentVariables["DFHOOKS_LIBRARY"]=Path.Combine(runtimeHack,"dfhooks_dfhack.dll");
+    si.EnvironmentVariables["DFHACK_CONFIG_PATH"]=config;
+    stagedInstallation=installation;Package.StageShim(root,manifest,installation);
+    Stage("Starting Dwarf Fortress...");
     game=playSession.Start(si,true);
-    Say("Waiting for Dwarf Fortress.");
-    string lastError="";bool ready=false;var deadline=DateTime.UtcNow.AddSeconds(120);
+    string stage="Waiting for Dwarf Fortress to load...";Stage(stage);
+    string lastError="";bool ready=false,answered=false,slow=false;var started=DateTime.UtcNow;var deadline=started.AddSeconds(120);
     while(DateTime.UtcNow<deadline){
-     if(game.HasExited)throw new IOException("Dwarf Fortress exited before the bridge was ready.");
-     try{await Command(installation,"enable df3d");string result=await Command(installation,"df3d status");if(Regex.IsMatch(result,@"mirroring enabled:\s+yes")){ready=true;break;}}
-     catch(IOException ex){lastError=ex.Message;}
+     if(game.HasExited)throw new IOException("Dwarf Fortress closed "+(answered?"while the DF3D bridge was starting.":"before it finished loading.")+(lastError==""?"":" Last error: "+lastError));
+     try{
+      await Command(installation,"enable df3d");
+      if(!answered){answered=true;stage="Starting the DF3D bridge...";Stage(stage+(slow?" Still waiting; this can take up to two minutes.":""));}
+      string result=await Command(installation,"df3d status");if(Regex.IsMatch(result,@"mirroring enabled:\s+yes")){ready=true;break;}
+     }
+     // Record each distinct failure once: the last one alone hides what came before it.
+     catch(IOException ex){if(ex.Message!=lastError){lastError=ex.Message;Say("Bridge not ready: "+lastError);}}
+     if(!slow&&DateTime.UtcNow>started.AddSeconds(30)){slow=true;Stage(stage+" Still waiting; this can take up to two minutes.");}
      await Task.Delay(500);
     }
-    if(!ready)throw new IOException("Bridge did not become ready. The session will be cleaned up. "+lastError);
-    SaveSettings();await GuardAudio();
-    if(game.HasExited)throw new IOException("Dwarf Fortress exited during startup.");
+    if(!ready)throw new IOException((answered?"The DF3D bridge did not report ready within two minutes.":"Dwarf Fortress did not respond within two minutes.")+(lastError==""?"":" Last error: "+lastError));
+    SaveSettings();Stage("Preparing audio...");await GuardAudio();
+    if(game.HasExited)throw new IOException("Dwarf Fortress closed during startup.");
     playing=true;
     Say("Dwarf Fortress ready. The DF3D window will enter the game.");
-   } catch {CleanupPlay();throw;}
+   } catch(Exception ex) {
+    string state="not started";
+    try{if(game!=null)state=game.HasExited?"exited with code "+game.ExitCode:"still running when startup failed";}
+    catch(InvalidOperationException){state="unknown";}catch(Win32Exception){state="unknown";}
+    CleanupPlay();
+    if(!(ex is IOException))Say("Unexpected startup error: "+ex);
+    throw new IOException(ex.Message+" Details: "+Diagnose(ex,installation,state,since),ex);
+   }
   }
 
  }
  public static class Program {
-  [STAThread] public static int Main(string[] args){try{Directory.CreateDirectory(Package.Home);if(args.Length>0&&args[0]=="--extract-only"){if(args.Length!=2)return 2;Package.Extract(args[1]);return 0;}if(args.Length>0&&args[0]=="--self-test"){SelfTest();return 0;}Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);bool created;using(var mutex=new System.Threading.Mutex(true,@"Local\DF3D.ReleaseLauncher",out created)){if(!created){MessageBox.Show("DF3D launcher is already open.");return 1;}Application.Run(new Launcher(Package.Extract()));}return 0;}catch(Exception ex){File.AppendAllText(Path.Combine(Package.Home,"launcher.log"),ex.ToString()+Environment.NewLine);if(args.Length==0)MessageBox.Show(ex.Message,"DF3D setup");return 1;}}
+  // Logging must never turn a reported problem into a second failure.
+  public static void Log(string text){try{Directory.CreateDirectory(Package.Home);File.AppendAllText(Path.Combine(Package.Home,"launcher.log"),DateTime.UtcNow.ToString("o")+" "+text+Environment.NewLine);}catch(IOException){}catch(UnauthorizedAccessException){}}
+  [STAThread] public static int Main(string[] args){try{Directory.CreateDirectory(Package.Home);if(args.Length>0&&args[0]=="--extract-only"){if(args.Length!=2)return 2;Package.Extract(args[1]);return 0;}if(args.Length>0&&args[0]=="--self-test"){SelfTest();return 0;}Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);bool created;using(var mutex=new System.Threading.Mutex(true,@"Local\DF3D.ReleaseLauncher",out created)){if(!created){MessageBox.Show("DF3D launcher is already open.");return 1;}Application.ThreadException+=(s,e)=>Log("Unexpected launcher error: "+e.Exception);AppDomain.CurrentDomain.UnhandledException+=(s,e)=>Log("Fatal launcher error: "+e.ExceptionObject);Manifest verified;string payload=Package.Extract(null,out verified);Application.Run(new Launcher(payload,"res://scripts/setup_launcher.gd",verified));}return 0;}catch(Exception ex){Log("Launcher failed: "+ex);if(args.Length==0)MessageBox.Show(ex.Message,"DF3D setup");return 1;}}
   static void InstallationTests(string temp) {
    string source=Path.Combine(temp,"source"), dest=Path.Combine(temp,"game");Directory.CreateDirectory(Path.Combine(source,"bridge"));Directory.CreateDirectory(Path.Combine(dest,"data","vanilla"));
    using(var pe=new BinaryWriter(File.Create(Path.Combine(dest,"Dwarf Fortress.exe")))){pe.Write((ushort)0x5a4d);pe.BaseStream.Position=0x3c;pe.Write(128);pe.BaseStream.Position=128;pe.Write((uint)0x4550);pe.Write((ushort)0);pe.Write((ushort)0);pe.Write((uint)1234);}
-   File.WriteAllText(Path.Combine(source,"bridge","test.dll"),"new");File.WriteAllText(Path.Combine(dest,"test.dll"),"original");
-   File.WriteAllText(Path.Combine(source,"bridge","added.dll"),"added");
    var manifest=new Manifest {version="test.1",bridgeRoot="bridge",dwarfFortress=new GameVersion {peTimestamp=1234},files=new List<PayloadFile>()};
-   foreach(string name in new[]{"test.dll","added.dll"})manifest.files.Add(new PayloadFile {path="bridge/"+name,sha256=Package.HashFile(Path.Combine(source,"bridge",name))});
-   string journal=Package.Install(source,manifest,dest);
-   if(File.ReadAllText(Path.Combine(dest,"test.dll"))!="new")throw new Exception("Install failed");
-   if(Package.Install(source,manifest,dest)!=null)throw new Exception("Identical install wrote files");
-   var interrupted=Package.Json.Deserialize<Transaction>(File.ReadAllText(journal));interrupted.complete=false;Package.AtomicJson(journal,interrupted);
-   bool refused=false;try{Package.Install(source,manifest,dest);}catch(IOException){refused=true;}if(!refused)throw new Exception("Interrupted transaction ignored");
-   File.WriteAllText(Path.Combine(dest,"test.dll"),"user edit");refused=false;try{Package.Restore(journal);}catch(IOException){refused=true;}if(!refused)throw new Exception("Restore overwrote user edit");
-   File.WriteAllText(Path.Combine(dest,"test.dll"),"new");Package.Restore(journal);
-   if(File.ReadAllText(Path.Combine(dest,"test.dll"))!="original"||File.Exists(Path.Combine(dest,"added.dll")))throw new Exception("Restore failed");
+   Package.ValidateGame(dest,manifest);
+   string shim=Path.Combine(dest,"dfhooks.dll");File.WriteAllText(Path.Combine(source,"bridge","dfhooks.dll"),"runtime shim");
+   // No shim in the game folder: one is added for the session and removed afterwards.
+   Package.StageShim(source,manifest,dest);if(File.ReadAllText(shim)!="runtime shim")throw new Exception("Shim not staged");
+   Package.RestoreShim(dest);if(File.Exists(shim))throw new Exception("Added shim left behind");
+   // The player's shim is put back, including by the next staging after a session without cleanup.
+   File.WriteAllText(shim,"player shim");Package.StageShim(source,manifest,dest);
+   Package.StageShim(source,manifest,dest);if(File.ReadAllText(shim)!="runtime shim")throw new Exception("Restaging lost the runtime shim");
+   Package.RestoreShim(dest);if(File.ReadAllText(shim)!="player shim")throw new Exception("Player shim not restored");
+   // A file someone else replaced meanwhile is theirs.
+   Package.StageShim(source,manifest,dest);File.WriteAllText(shim,"replaced by another tool");
+   Package.RestoreShim(dest);if(File.ReadAllText(shim)!="replaced by another tool")throw new Exception("Restore overwrote a later change");
+   Package.RestoreShim(dest);
+   // An earlier in-game installation is undone from its journal and never over later user edits.
+   string folder=Path.Combine(temp,"legacy"),added=Path.Combine(dest,"added.dll"),replaced=Path.Combine(dest,"test.dll"),backup=Path.Combine(folder,"original","test.dll");
+   Directory.CreateDirectory(Path.GetDirectoryName(backup));File.WriteAllText(backup,"original");File.WriteAllText(replaced,"new");File.WriteAllText(added,"added");
+   var legacy=new Transaction{destination=Path.GetFullPath(dest),complete=true};
+   legacy.changes.Add(new Change{relative="test.dll",backup=backup,beforeHash=Package.HashFile(backup),installedHash=Package.HashFile(replaced)});
+   legacy.changes.Add(new Change{relative="added.dll",installedHash=Package.HashFile(added)});
+   string journal=Path.Combine(folder,"transaction.json");Package.AtomicJson(journal,legacy);
+   File.WriteAllText(replaced,"user edit");bool refused=false;try{Package.Restore(journal);}catch(IOException){refused=true;}if(!refused)throw new Exception("Restore overwrote user edit");
+   File.WriteAllText(replaced,"new");Package.Restore(journal);
+   if(File.ReadAllText(replaced)!="original"||File.Exists(added))throw new Exception("Restore failed");
    manifest.dwarfFortress.peTimestamp=999;refused=false;try{Package.ValidateGame(dest,manifest);}catch(IOException){refused=true;}if(!refused)throw new Exception("Wrong version accepted");
   }
   static void DiscoveryTests(string temp) {

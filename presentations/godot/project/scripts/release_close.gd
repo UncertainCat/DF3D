@@ -4,6 +4,7 @@ signal close_requested
 var world
 var closing := false
 var latest: Dictionary = {}
+var checkpoint_pending: Callable
 var confirmation: Control
 var prompt = preload("res://scripts/native_options_confirmation.gd").new()
 var art_ready := false
@@ -38,7 +39,8 @@ func request_close() -> void:
 	update_session(latest)
 
 func save_pending() -> bool:
-	return latest.get("phase",4) in [6,7] or latest.get("request_status",0) == 1
+	# A click can precede the next native session snapshot.
+	return (checkpoint_pending.is_valid() and checkpoint_pending.call()) or latest.get("phase",4) in [6,7] or latest.get("request_status",0) == 1
 
 func update_session(state: Dictionary) -> void:
 	latest = state.duplicate(true)

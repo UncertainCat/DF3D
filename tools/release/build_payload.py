@@ -76,6 +76,8 @@ def main() -> None:
     ap.add_argument("--vs-redist-notice", type=Path, help="Visual Studio Redist.txt; defaults to vswhere discovery")
     ap.add_argument("--crt", type=Path, help="Override the pinned Microsoft CRT (must meet the supported host minimum)")
     ap.add_argument("--strip", type=Path, default=Path(os.environ.get("DF3D_MINGW_BIN", "C:/msys64/mingw64/bin")) / "strip.exe")
+    ap.add_argument("--dfhack-build", type=Path, default=ROOT / "external/dfhack/build/VC2022",
+                    help="DFHack fork build tree to stage the runtime from")
     ap.add_argument("--payload-only", action="store_true", help="Do not compile the outer launcher")
     args = ap.parse_args()
     args.godot = args.godot or discover_godot()
@@ -84,11 +86,11 @@ def main() -> None:
         raise ValueError("Release version must be SemVer and match project.godot config/version")
     if args.crt is None:
         args.crt = prepare(ROOT / "build/release-deps")
-    # These DLLs load into DF itself, not just our older-toolchain bridge. A
-    # runtime matching only the bridge compiler can crash the newer DF host.
+    # The package's command client (hack/dfhack-run.exe) runs on this CRT. The DFHack
+    # libraries load into DF and use the CRT DF itself ships, which nothing here replaces.
     for name in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
         if file_version(args.crt / name) < CRT_MINIMUM:
-            raise ValueError(f"{name} must be >= {CRT_MINIMUM}; older CRTs crash the supported DF host")
+            raise ValueError(f"{name} must be >= {CRT_MINIMUM}, the pinned Microsoft release")
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     stage = out / "payload"
@@ -102,16 +104,16 @@ def main() -> None:
             raise RuntimeError(f"Export missing {name}; see export.log")
     run([str(args.strip), "--strip-debug", str(viewer / "df3d_godot.dll")], out / "strip.log")
     bridge = stage / "bridge"
-    run(["cmake", "--install", str(ROOT / "external/dfhack/build/VC2022"), "--config", "Release",
-         "--prefix", str(bridge)], out / "dfhack-install.log")
-    for name in ("dfhooks.dll", "dfhooks_dfhack.ini", "hack/dfhack.dll", "hack/dfhack-run.exe",
+    # The same staged runtime the development lanes use: core, df3d plugin and the lua command.
+    run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "tools/stage_runtime.ps1"),
+         "-BuildDir", str(args.dfhack_build), "-Output", str(bridge)], out / "dfhack-install.log")
+    for name in ("dfhooks.dll", "hack/dfhooks_dfhack.dll", "hack/dfhack.dll", "hack/dfhack-run.exe",
                  "hack/plugins/df3d.plug.dll", "hack/symbols.xml"):
         if not (bridge / name).is_file():
             raise RuntimeError(f"DFHack install missing {name}")
     # App-local deployment: no administrator or machine-wide runtime installer.
     for name in ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",
                  "msvcp140_codecvt_ids.dll", "vcruntime140.dll", "vcruntime140_1.dll", "vcruntime140_threads.dll", "concrt140.dll"):
-        copy(args.crt / name, bridge / name)
         copy(args.crt / name, bridge / "hack" / name)
     copy(ROOT / "build/tools/audio_guard.exe", stage / "helpers/audio_guard.exe")
     copy(args.godot.parent / "icon.png", stage / "helpers/godot-icon.png")

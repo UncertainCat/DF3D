@@ -441,19 +441,17 @@ func _ready():
 	if audio_panel != null:
 		box = settings_page("Audio")
 		audio_panel.embed_settings(box)
+	if session_controls != null:
+		settings_page("Save game").add_child(session_controls)
 	var exit_button := icon_button(menu, "Exit game", "", func(): exit_requested.emit())
 	exit_button.tooltip_text = "Exit the viewer and its Dwarf Fortress session"
 	settings.hide()
-	# Session/gameplay actions are deliberately separate from Godot settings.
 	game_menu = PanelContainer.new()
 	root_control.add_child(game_menu)
 	var game_box := VBoxContainer.new()
 	game_menu.add_child(game_box)
 	section_title(game_box, "Game")
 	icon_button(game_box, "Close", "", toggle_game_menu)
-	if session_controls != null:
-		icon_button(game_box, "Save game", "", func():
-			session_controls.panel.visible = not session_controls.panel.visible)
 	for caption in ["Trade"]:
 		var utility := icon_button(game_box, caption, "", func():
 			game_menu.hide()
@@ -634,7 +632,6 @@ func toggle_settings():
 	help_panel.hide()
 	settings.visible = not settings.visible
 	sync_menu_gate()
-	if session_controls != null and not settings.visible: session_controls.panel.hide()
 
 func refresh_camera():
 	var df: bool = camera_rig.is_df_mode()

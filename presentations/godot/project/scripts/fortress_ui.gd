@@ -50,8 +50,8 @@ func setup(owner, audio_panel, original_ui) -> void:
 		view._session_controls = preload("res://scripts/session_controls.gd").new()
 		view._session_controls.world = world
 		view._session_controls.audio = view._audio
-		add_child(view._session_controls)
-		original_ui.apply(view._session_controls)
+		if view._release_close != null:
+			view._release_close.checkpoint_pending = view._session_controls.blocks_commands
 	view._fortress_hud = preload("res://scripts/fortress_hud.gd").new()
 	var hud = view._fortress_hud
 	hud.world = world
@@ -476,9 +476,6 @@ func update_session(delta: float) -> bool:
 	return view._loader.can_attach
 
 func update_controls(enabled: bool, keep_map: bool) -> void:
-	if view._session_controls != null:
-		if not view._fortress_hud.menu_open() or view._interaction.construction_active or not (enabled or keep_map):
-			view._session_controls.panel.hide()
 	view._fortress_hud.update_state(enabled, enabled or keep_map, view._session_state)
 
 func dismiss_notification(group:Dictionary) -> void:

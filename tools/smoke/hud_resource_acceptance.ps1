@@ -33,10 +33,10 @@ function Invoke-LuaFile([string]$Name,[string]$Arguments) {
 }
 try {
  if($SaveId -match '[\r\n]' -or $SaveId.Contains(']==]') -or $repo.Contains(']==]')){throw 'Invalid path or save identity'}
- foreach($binary in @("$DfPath/hack/plugins/df3d.plug.dll","$repo/presentations/godot/project/bin/df3d_godot.dll","$repo/build/tools/session_client.exe")) {
+ foreach($binary in @((Get-Df3dBridgePlugin),"$repo/presentations/godot/project/bin/df3d_godot.dll","$repo/build/tools/session_client.exe")) {
   if(-not (Test-Path -LiteralPath $binary)){throw "INCOMPLETE missing binary $binary"}
  }
- Get-FileHash -Algorithm SHA256 "$DfPath/hack/plugins/df3d.plug.dll","$repo/presentations/godot/project/bin/df3d_godot.dll" | Format-List | Out-File "$out/binaries.log"
+ Get-FileHash -Algorithm SHA256 (Get-Df3dBridgePlugin),"$repo/presentations/godot/project/bin/df3d_godot.dll" | Format-List | Out-File "$out/binaries.log"
  Write-Lf "$out/save-id.txt" $SaveId
  Write-Lf "$out/df-path.txt" $DfPath
  Enter-Df3dLane -DfPath $DfPath -Port 5010

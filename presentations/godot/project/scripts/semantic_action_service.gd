@@ -34,6 +34,7 @@ var _transport_lost := false
 var _bootstrap := false
 var _needs_claim := false
 var _claim_delay := 0.0
+var _claim_refusal := ""
 var _continuation_ticket := 0
 var _continuation_domain := ""
 var _continuation_used := false
@@ -345,7 +346,12 @@ func poll(delta: float = 0.0) -> void:
 		# request. Claim first on startup and after session invalidation.
 		var claim := submit("construction", {"action": Action.Catalog}, func(_ticket, result, _sent):
 			if int(result.get("status", Status.Rejected)) != Status.Ok or int(result.get("action", -1)) != Action.Catalog or result.get("outcome", "") == "unknown":
-				_needs_claim = true; _claim_delay = 0.5)
+				_needs_claim = true; _claim_delay = 0.5
+				# Every other request waits behind this claim, so a standing refusal must be visible.
+				var refusal := str(result.get("message", ""))
+				if refusal != _claim_refusal:
+					_claim_refusal = refusal
+					push_warning("Management catalog claim refused; retrying: " + refusal))
 		if claim == 0: return
 		_needs_claim = false
 		_queue.erase(claim); _queue.push_front(claim)

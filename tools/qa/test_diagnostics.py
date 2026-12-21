@@ -21,6 +21,14 @@ class DiagnosticTests(unittest.TestCase):
         self.assertIn("PASSED (KNOWN ISSUES)", report)
         self.assertIn("raw.log", report)
 
+    def test_official_editor_requires_same_revision_and_callsite(self):
+        banner = BANNER.replace("steam", "official")
+        for text, expected in ((banner + FONT, "passed_with_known_issues"),
+                               (banner.replace("ed1daf0bf", "different") + FONT, "failed"),
+                               (banner + FONT.replace(":1617)", ":9999)"), "failed"),
+                               (banner.replace("official", "custom") + FONT, "failed")):
+            self.assertEqual(classify({"completion": "^PASS$"}, 0, text + "PASS\n")[0], expected)
+
     def test_changed_version_callsite_or_missing_context_stays_unclassified(self):
         for text in (FONT, BANNER.replace("4.7.2", "4.8") + FONT,
                      BANNER.replace("ed1daf0bf", "different") + FONT,

@@ -1,29 +1,20 @@
-# Builds the DFHack fork (with the df3d plugin) and installs it into the DF
-# Steam directory. Follows DFHack's own build/win64 conventions
-# (generate-MSVC-minimal.bat / build-release.bat / install-release.bat).
+# Builds the DFHack fork (with the df3d plugin) and stages the DF3D runtime from it.
+# Follows DFHack's own build/win64 conventions (generate-MSVC-minimal.bat / build-release.bat).
 #
-# The INSTALL target copies DFHack directly into the DF dir (additive:
-# dfhooks.dll, dfhooks_dfhack.ini, hack\, dfhack-run.exe, ...). To remove:
-# delete those files/dirs - DF's own files are not modified.
+# Nothing is installed into Dwarf Fortress. The runtime is staged under build\df3d-runtime
+# (tools\stage_runtime.ps1 defines its contents), and sessions point the game at it. The same
+# staged layout is what the Windows package carries.
 #
 # Release config only: Debug is not ABI-compatible with DF (Compile.rst).
 param(
-    [string]$DfPath,
-    [string]$Config = "Release",
-    [switch]$SkipInstall
+    [string]$Runtime,
+    [string]$Config = "Release"
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
-Import-Module (Join-Path $PSScriptRoot 'SteamPaths.psm1') -Force
-if ($SkipInstall) {
-    # Build-only checks do not require an installed game.
-    if (-not $DfPath) { $DfPath = $env:DF3D_DF_PATH }
-    if (-not $DfPath) { $DfPath = Join-Path $repo 'build\dfhack-stage' }
-    $DfPath = [IO.Path]::GetFullPath($DfPath)
-} else {
-    $DfPath = Resolve-Df3dDfPath -DfPath $DfPath
-}
+if (-not $Runtime) { $Runtime = Join-Path $repo 'build\df3d-runtime' }
+$Runtime = [IO.Path]::GetFullPath($Runtime)
 $dfhackSrc = Join-Path $repo "external\dfhack"
 $buildDir = Join-Path $dfhackSrc "build\VC2022"
 
@@ -49,9 +40,9 @@ if (-not $perlOk) {
 }
 perl -MXML::LibXML -e "1" ; if ($LASTEXITCODE -ne 0) { throw "perl XML::LibXML missing" }
 
-Write-Host "[build] configuring (VS 17 2022, x64, install -> $DfPath)"
+Write-Host "[build] configuring (VS 17 2022, x64)"
 cmake -S $dfhackSrc -B $buildDir -G "Visual Studio 17 2022" -A x64 `
-    -DCMAKE_INSTALL_PREFIX="$DfPath" `
+    -DCMAKE_INSTALL_PREFIX="$Runtime" `
     -DBUILD_DEV_PLUGINS=0 -DBUILD_STONESENSE=0 -DBUILD_DOCS=0 -DBUILD_TESTS=0
 if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
 
@@ -59,16 +50,8 @@ Write-Host "[build] building ($Config) - this takes a while on first build"
 cmake --build $buildDir -t ALL_BUILD --config $Config -- /m
 if ($LASTEXITCODE -ne 0) { throw "build failed" }
 
-if (-not $SkipInstall) {
-    if (@(Get-Process "Dwarf Fortress" -ErrorAction SilentlyContinue).Count) {
-        throw "Refusing install while Dwarf Fortress is running. Close it and retry."
-    }
-    Write-Host "[build] installing into $DfPath"
-    cmake --build $buildDir -t INSTALL --config $Config
-    if ($LASTEXITCODE -ne 0) { throw "install failed" }
-    foreach ($p in @("dfhooks.dll", "hack\plugins\df3d.plug.dll", "hack\dfhack-run.exe")) {
-        if (-not (Test-Path (Join-Path $DfPath $p))) { throw "install verification failed: missing $p" }
-    }
-    Write-Host "[build] install verified (dfhooks.dll, df3d.plug.dll, dfhack-run.exe present)"
+if (@(Get-Process "Dwarf Fortress" -ErrorAction SilentlyContinue).Count) {
+    throw "Refusing to replace the staged runtime while Dwarf Fortress is running. Close it and retry."
 }
+& (Join-Path $PSScriptRoot 'stage_runtime.ps1') -BuildDir $buildDir -Output $Runtime -Config $Config
 Write-Host "[build] done"

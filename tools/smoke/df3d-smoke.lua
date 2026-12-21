@@ -1,7 +1,7 @@
 -- df3d-smoke: boots into a fort hands-off, then unpauses.
 --
--- Installed into <DF>/hack/scripts/ by tools/smoke/live_smoke.ps1 and run
--- from a dfhack-config/init/dfhackzzz_df3d_smoke.init file. Loads the
+-- Staged into the lane's DFHack configuration folder by Install-DfSmokeScript and run
+-- from the dfhackzzz_df3d_smoke.init file there. Loads the
 -- "Continue active game" slot (slot 0 = most recently played fort) via the
 -- same title-screen click simulation DFHack's own CI harness uses
 -- (external/dfhack/ci/test.lua) — the scripted load-save path is

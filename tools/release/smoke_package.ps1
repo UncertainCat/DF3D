@@ -47,7 +47,6 @@ $saved = @{}
 foreach ($name in @('PATH','APPDATA','LOCALAPPDATA')) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
 Get-ChildItem Env:DF3D_* | ForEach-Object { $saved[$_.Name] = $_.Value }
 $entered = $false
-$journal = $null
 $ownedSession = $null
 try {
     Get-ChildItem Env:DF3D_* | Remove-Item
@@ -61,12 +60,12 @@ try {
     if (-not $p.WaitForExit(90000) -or $p.ExitCode -ne 0) { throw 'Relocated extraction failed' }
     [Reflection.Assembly]::LoadFrom($moved) | Out-Null
     $manifest = [DF3D.Release.Package]::ReadManifest($extracted)
-    $journal = [DF3D.Release.Package]::Install($extracted, $manifest, $game)
     # Limit only this disposable game's graphics; the user's preferences are untouched.
     $isolatedPrefs=Join-Path $game 'prefs\init.txt'
     [IO.File]::WriteAllText($isolatedPrefs,([IO.File]::ReadAllText($isolatedPrefs) -replace '\[G_FPS_CAP:\d+\]','[G_FPS_CAP:30]'))
     $prefsHash = (Get-FileHash -LiteralPath $isolatedPrefs).Hash
-    Enter-Df3dLane -DfPath $game -Port 5010
+    # The lane runs the package's own runtime, the way the launcher does.
+    Enter-Df3dLane -DfPath $game -Port 5010 -Runtime (Join-Path $extracted 'bridge')
     $entered = $true
     $env:DF3D_DF_PATH = $game
     $env:DF3D_CACHE_DIR = Join-Path $out 'Fresh assets'
@@ -118,9 +117,7 @@ try {
     Exit-Df3dLane
     $entered = $false
     if ((Get-FileHash -LiteralPath (Join-Path $game 'prefs\init.txt')).Hash -ne $prefsHash) { throw 'Session did not restore preferences' }
-    [DF3D.Release.Package]::Restore($journal)
-    $journal = $null
-    if (Test-Path -LiteralPath (Join-Path $game 'hack\plugins\df3d.plug.dll')) { throw 'Bridge uninstall left plugin behind' }
+    if ((Test-Path -LiteralPath (Join-Path $game 'hack')) -or @(Get-ChildItem -LiteralPath $game -Filter 'dfhooks*').Count -or (Test-Path -LiteralPath (Join-Path $game 'dfhack-config'))) { throw 'The session left DFHack files in the game folder' }
     if ($save) {
         if ((Get-SaveHashes $source) -cne $sourceHashes) { throw 'Source save changed during package smoke' }
         $copyHashes=Get-SaveHashes $save
@@ -139,7 +136,7 @@ try {
         $copyHashes | Set-Content -LiteralPath "$out\disposable-save-sha256.txt"
         'Source hashes unchanged; disposable game-data hashes unchanged; one verified DFHack world-load log append' | Set-Content -LiteralPath "$out\save-preservation.txt"
     }
-    @{source_save_preserved=[bool]$save;artifact=$Artifact;sha256=(Get-FileHash -LiteralPath $Artifact).Hash;version=$manifest.version;extraction='pass';install_restore='pass';headless='pass';gpu_capture=[bool]$save;system_only_path=$true;separate_machine=$false} | ConvertTo-Json | Set-Content -LiteralPath "$out\result.json"
+    @{source_save_preserved=[bool]$save;artifact=$Artifact;sha256=(Get-FileHash -LiteralPath $Artifact).Hash;version=$manifest.version;extraction='pass';game_folder_clean='pass';headless='pass';gpu_capture=[bool]$save;system_only_path=$true;separate_machine=$false} | ConvertTo-Json | Set-Content -LiteralPath "$out\result.json"
     Write-Host "PACKAGE_SMOKE_PASS: $out"
 } finally {
     try { if ($entered) { Exit-Df3dLane } }

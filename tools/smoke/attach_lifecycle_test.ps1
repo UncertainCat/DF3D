@@ -7,7 +7,8 @@ if (@(Get-Process 'Dwarf Fortress' -ErrorAction SilentlyContinue).Count) { Write
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $dir = Join-Path $repo ('build\attach-test-' + [guid]::NewGuid().ToString('N'))
 try {
-New-Item -ItemType Directory -Force "$dir\hack", "$dir\prefs", "$dir\dfhack-config\init" | Out-Null
+New-Item -ItemType Directory -Force "$dir\prefs", "$dir\dfhack-config\init", "$dir\runtime\hack\plugins" | Out-Null
+$savedRuntime = $env:DF3D_RUNTIME
 Set-Content "$dir\prefs\init.txt" 'untouched preferences'
 Set-Content "$dir\dfhack-config\init\sentinel.init" 'untouched init'
 $source = @"
@@ -25,7 +26,10 @@ class Mock {
 }
 "@
 Add-Type -TypeDefinition $source -OutputAssembly "$dir\Dwarf Fortress.exe" -OutputType ConsoleApplication
-Copy-Item "$dir\Dwarf Fortress.exe" "$dir\hack\dfhack-run.exe"
+# Stand-in staged runtime: attach uses only its command client and never stages the game folder.
+Copy-Item "$dir\Dwarf Fortress.exe" "$dir\runtime\hack\dfhack-run.exe"
+foreach ($name in @("dfhooks.dll", "hack\dfhooks_dfhack.dll", "hack\plugins\df3d.plug.dll")) { Set-Content "$dir\runtime\$name" "stand-in" }
+$env:DF3D_RUNTIME = "$dir\runtime"
 Copy-Item "$dir\Dwarf Fortress.exe" "$dir\viewer.exe"
 $external = Start-Process -FilePath "$dir\Dwarf Fortress.exe" -WindowStyle Hidden -PassThru
 } catch { if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }; throw }
@@ -50,12 +54,14 @@ try {
    if ((Get-Content "$dir\prefs\init.txt") -ne 'untouched preferences') { throw 'Attach changed preferences' }
    if (@(Get-ChildItem "$dir\dfhack-config\init").Count -ne 1 -or (Get-Content "$dir\dfhack-config\init\sentinel.init") -ne 'untouched init') { throw 'Attach changed init files' }
    if (Test-Path "$dir\prefs\init.txt.df3d-backup") { throw 'Attach staged preferences' }
+   if (@(Get-ChildItem "$dir" -Filter 'dfhooks.dll*').Count) { throw 'Attach staged a shim into the game folder' }
    Write-Host "attach lifecycle PASS: abrupt=$abrupt, external pid=$($external.Id) preserved, viewer terminated, prefs/init unchanged"
   } finally { if (-not $launcher.HasExited) { Stop-Process -Id $launcher.Id -Force } }
  }
 } finally {
  if (-not $external.HasExited) { Stop-Process -Id $external.Id -Force }
  Remove-Item Env:ATTACH_TEST_WAIT, Env:ATTACH_TEST_PID -ErrorAction SilentlyContinue
+ $env:DF3D_RUNTIME = $savedRuntime
  # Stand-in binaries may stay locked briefly after their processes die.
  for ($attempt = 0; $attempt -lt 10 -and (Test-Path -LiteralPath $dir); $attempt++) {
   try { Remove-Item -LiteralPath $dir -Recurse -Force -Confirm:$false -ErrorAction Stop } catch { Start-Sleep -Milliseconds 500 }

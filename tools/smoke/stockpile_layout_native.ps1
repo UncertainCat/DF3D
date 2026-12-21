@@ -62,8 +62,8 @@ public static class Shot {
 [Shot]::SetProcessDPIAware() | Out-Null
 $entered=$false;$summary='failed'
 try {
- Enter-Df3dLane -DfPath $dfPath -Port 5010;$entered=$true
- Get-FileHash "$dfPath/hack/plugins/df3d.plug.dll","$repo/tools/smoke/stockpile_layout_native.lua",$PSCommandPath | ConvertTo-Json | Set-Content "$out/capture-inputs.json"
+ Enter-Df3dLane -DfPath $dfPath -Port 5010 -RuntimeExtras art;$entered=$true
+ Get-FileHash (Get-Df3dBridgePlugin),"$repo/tools/smoke/stockpile_layout_native.lua",$PSCommandPath | ConvertTo-Json | Set-Content "$out/capture-inputs.json"
  Set-DfPrefs;Install-DfMenuStartup -DfPath $dfPath
  $owned=Start-Df3d -DfPath $dfPath
  & "$repo/build/tools/session_client.exe" load $clone *> "$out/load.log"
